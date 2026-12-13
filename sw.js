@@ -1,5 +1,5 @@
 // S-Qubed CAD service worker: precache the app + kernel so it works fully offline.
-const V = 'sqcad-v5';
+const V = 'sqcad-v6';
 const ASSETS = ['./', 'index.html', 'style.css', 'main.js', 'kernel-worker.js', 'manifest.webmanifest',
   'three.module.min.js', 'OrbitControls.js', 'replicad.js', 'casting-vXEZqO1R.js', 'replicad_single.js', 'replicad_single.wasm',
   'icon-192.png', 'icon-512.png', 'maskable-512.png'];

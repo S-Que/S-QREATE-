@@ -323,14 +323,15 @@ const fname = () => (doc.name || 'part').replace(/[^\w\-]+/g, '_');
 function download(blob, name) { const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); }
 
 // ============================== UI: features ==============================
+let dlg = {}, justAdded = null;
 let editId = null; const editing = () => doc.features.find(f => f.id === editId) || null;
 let tab = 'feat';
-function setTab(t) { tab = t; for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.t === t); for (const x of ['feat', 'edit', 'par', 'bod']) $('#tab-' + x).hidden = x !== t; if (t === 'edit') renderEdit(); }
+function setTab(t) { if (t !== 'edit') dlg = {}; tab = t; for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.t === t); for (const x of ['feat', 'edit', 'par', 'bod']) $('#tab-' + x).hidden = x !== t; if (t === 'edit') renderEdit(); }
 for (const b of document.querySelectorAll('#tabs button')) b.onclick = () => setTab(b.dataset.t);
 
 function addFeature(type) {
   snap();
-  const f = defaultFeature(type); let idx;
+  const f = defaultFeature(type); let idx; justAdded = f.id;
   if (doc.rollback != null) { idx = doc.rollback; doc.features.splice(idx, 0, f); doc.rollback++; }
   else if (FINISH.has(type)) { doc.features.push(f); }
   else { const fi = doc.features.findIndex(x => FINISH.has(x.type)); idx = fi < 0 ? doc.features.length : fi; doc.features.splice(idx, 0, f); }
@@ -338,7 +339,9 @@ function addFeature(type) {
   if (FINISH.has(type) || type === 'shell') startPick(f, type === 'shell' ? 'faces' : 'edges', type === 'shell' ? 'face' : 'edge');
   changed();
 }
-function renderAddbar() { const b = $('#addbar'); b.replaceChildren(...Object.entries(TYPES).map(([k, v]) => h('button', { text: `${v.ic} ${v.label}`, onclick: () => addFeature(k) }))); }
+function ico(n, cls = 'i') { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('class', cls); s.innerHTML = `<use href="#i-${n}"/>`; return s; }
+function coarse() { return matchMedia('(pointer:coarse)').matches; }
+function renderAddbar() { const b = $('#addbar'); b.replaceChildren(...Object.entries(TYPES).map(([k, v]) => h('button', { class: 'ab', onclick: () => addFeature(k) }, ico(k), h('span', { text: v.label })))); }
 function renderFeatures() {
   const host = $('#tab-feat'); host.replaceChildren();
   if (!doc.features.length) host.append(h('div', { class: 'muted', style: 'padding:18px 6px', text: 'Empty document. Add a Sketch, then Extrude it. Fillets and chamfers always go last so you can edit the shape without breaking them.' }));
@@ -348,7 +351,7 @@ function renderFeatures() {
     const st = statusMap().get(f.id), bad = (st && st.ok === false) || exprErrors[f.id];
     const rolled = doc.rollback != null && i >= doc.rollback;
     host.append(h('div', { class: `row${f.id === editId ? ' sel' : ''}${f.suppressed ? ' sup' : ''}${rolled ? ' rb' : ''}`, onclick: () => { editId = f.id; pick = null; renderAll(); setTab('edit'); } },
-      h('span', { class: 'ic', text: TYPES[f.type].ic }), h('span', { class: 'nm', text: f.name }),
+      h('span', { class: 'ic' }, ico(f.type)), h('span', { class: 'nm', text: f.name }),
       h('span', { class: 'dot' + (bad ? ' bad' : f.suppressed || rolled ? ' off' : '') }),
       h('button', { title: 'Suppress', text: f.suppressed ? '○' : '●', onclick: (e) => { e.stopPropagation(); snap(); f.suppressed = !f.suppressed; changed(true); } }),
       h('button', { title: 'Roll back to here', text: '⏸', onclick: (e) => { e.stopPropagation(); snap(); doc.rollback = i + 1 >= doc.features.length ? null : i + 1; changed(true); } })));
@@ -358,9 +361,16 @@ function renderFeatures() {
 }
 
 // ============================== UI: edit panel ==============================
+function closeDlg() { if (draw) doneDraw(); editId = null; pick = null; dlg = {}; $('#pickbar').hidden = true; setTab('feat'); renderAll(); regenSoon(30); }
+function cancelDlg() {
+  if (draw) exitDraw(true, true); const f = editing(); if (!f || !dlg.snap) { closeDlg(); return; }
+  const d = JSON.parse(dlg.snap);
+  if (dlg.isNew) { d.features = d.features.filter(x => x.id !== f.id); if (d.rollback != null && d.rollback >= d.features.length) d.rollback = null; }
+  dlg = {}; pick = null; $('#pickbar').hidden = true; restore(JSON.stringify(d)); editId = null; setTab('feat'); renderAll();
+}
 function field(label, input, hint) { return [h('div', { class: 'fld' }, h('label', { text: label }), input, ...(hint ? [h('div', { class: 'hint', text: hint })] : []))]; }
 function numIn(obj, key, onCh) {
-  const inp = h('input', { type: 'text', inputmode: 'text', value: obj[key] ?? '', autocomplete: 'off', spellcheck: 'false' });
+  const inp = h('input', { type: 'text', class: 'num', inputmode: coarse() ? 'none' : 'text', value: obj[key] ?? '', autocomplete: 'off', spellcheck: 'false' }); inp.dataset.k = key;
   const hint = h('span');
   inp.addEventListener('input', () => { snap('n' + key); const v = inp.value.trim(); obj[key] = /^[-+]?(\d+\.?\d*|\.\d+)$/.test(v) ? parseFloat(v) : inp.value; showVal(); changed(); onCh?.(); });
   const showVal = () => { const { sc } = paramScope(); try { const v = evalExpr(obj[key], sc); hint.textContent = typeof obj[key] === 'number' ? '' : '= ' + +v.toFixed(4); hint.style.color = ''; } catch (e) { hint.textContent = e.message; hint.style.color = 'var(--bd)'; } };
@@ -388,7 +398,9 @@ function renderEdit() {
   if (draw && (!f || f.id !== draw.fid)) exitDraw(true, true);
   if (!f) { host.append(h('div', { class: 'muted', style: 'padding:18px 6px', text: 'Select a feature in the Features tab, or add one above.' })); return; }
   $('#pickbar').hidden = !pick;
-  host.append(h('div', { class: 'f', style: 'grid-template-columns:96px 1fr' }, ...field('Name', txtIn(f, 'name'))));
+  if (dlg.id !== f.id) { dlg = { id: f.id, snap: JSON.stringify(doc), isNew: justAdded === f.id }; justAdded = null; }
+  host.append(h('div', { class: 'dhead' }, ico(f.type, 'i big'), txtIn(f, 'name'),
+    h('button', { class: 'dok', title: 'Done', onclick: closeDlg }, ico('check')), h('button', { class: 'dno', title: 'Cancel', onclick: cancelDlg }, ico('close'))));
   const g = h('div', { class: 'f' }); host.append(g);
   const add = (...a) => g.append(...a.flat().filter(Boolean));
   const rerender = () => renderEdit();
@@ -623,7 +635,7 @@ function finishShape(c) {
 }
 function showDim(f, ent) {   // type exact sizes right after drawing
   const bar = $('#dimbar'); bar.replaceChildren(); bar.hidden = false;
-  const fld = (lab, get, set) => { const i = h('input', { value: get(), inputmode: 'decimal' }); i.oninput = () => { try { const v = evalExpr(i.value, paramScope().sc); snap('dim'); set(v, i.value); changed(); draw && (draw.sp = snapPts(f)); } catch (e) { } }; i.onchange = () => { if (tab === 'edit') renderEdit(); }; i.onfocus = () => i.select(); bar.append(h('span', { text: lab }), i); };
+  const fld = (lab, get, set) => { const i = h('input', { class: 'num', value: get(), inputmode: coarse() ? 'none' : 'decimal' }); i.oninput = () => { try { const v = evalExpr(i.value, paramScope().sc); snap('dim'); set(v, i.value); changed(); draw && (draw.sp = snapPts(f)); } catch (e) { } }; i.onchange = () => { if (tab === 'edit') renderEdit(); }; i.onfocus = () => i.select(); bar.append(h('span', { text: lab }), i); };
   if (ent.t === 'rect') { fld('W', () => ent.w, (v, s) => ent.w = s); fld('H', () => ent.h, (v, s) => ent.h = s); }
   else if (ent.t === 'circle') fld('Ø', () => ent.d, (v, s) => ent.d = s);
   else if (ent.t === 'slot') { fld('L', () => r3(Math.hypot(ent.x2 - ent.x1, ent.y2 - ent.y1)), (v) => { const l = Math.hypot(ent.x2 - ent.x1, ent.y2 - ent.y1) || 1, k = v / l; ent.x2 = r3(ent.x1 + (ent.x2 - ent.x1) * k); ent.y2 = r3(ent.y1 + (ent.y2 - ent.y1) * k); }); fld('Width', () => ent.w, (v, s) => { ent.w = s; draw && (draw.slotW = v); }); }
@@ -702,6 +714,33 @@ cv.addEventListener('pointerup', e => {
   const hit = ray.intersectObjects(planesGroup.children.filter(c => c.isMesh))[0]; if (hit) { lastUp = 0; pickPlane(hit.object.userData.pl); }
 });
 let down1 = null; cv.addEventListener('pointerdown', e => { down1 = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+
+// ============================== number keypad (touch) ==============================
+const KP = (() => {
+  let st = null; const el = h('div', { id: 'kp', hidden: '' }); document.body.append(el);
+  const UN = { angle: '°', count: '', n: '' };
+  const show = () => { el.querySelector('.kd').textContent = st.buf === '' ? '0' : st.buf; };
+  const close = () => { el.hidden = true; st = null; };
+  const key = (k) => {
+    if (!st) return;
+    if (k === 'ok') { const i = st.inp; i.value = st.buf; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); close(); i.blur(); return; }
+    if (k === 'no') { const i = st.inp; close(); i.blur(); return; }
+    if (k === 'fx') { const i = st.inp; close(); i.dataset.kp = 'off'; i.inputMode = 'text'; i.blur(); setTimeout(() => { i.focus(); i.addEventListener('blur', () => { i.dataset.kp = ''; i.inputMode = 'none'; }, { once: true }); }, 50); return; }
+    if (k === 'bs') st.buf = st.buf.slice(0, -1);
+    else if (k === 'pm') st.buf = st.buf.startsWith('-') ? st.buf.slice(1) : '-' + st.buf;
+    else { if (st.fresh) st.buf = ''; if (k === '.' && st.buf.includes('.')) return; st.buf += k; }
+    st.fresh = false; show();
+  };
+  const rows = [['7', '8', '9', 'bs'], ['4', '5', '6', 'pm'], ['1', '2', '3', 'fx'], ['0', '.', 'no', 'ok']];
+  const lab = { bs: '⌫', pm: '+/−', fx: 'ƒx', no: '✕', ok: '✓' };
+  el.append(h('div', { class: 'kt' }, h('div', { class: 'kd' }), h('div', { class: 'ku' })));
+  for (const r of rows) for (const k of r) el.append(h('button', { class: 'kk k-' + k, text: lab[k] || k, onpointerdown: (e) => { e.preventDefault(); }, onclick: () => key(k) }));
+  document.addEventListener('focusin', (e) => {
+    const t = e.target; if (!coarse() || !t.matches?.('input.num') || t.dataset.kp === 'off') return;
+    st = { inp: t, buf: String(t.value), fresh: true }; el.querySelector('.ku').textContent = UN[t.dataset.k] ?? 'mm'; el.hidden = false; show();
+  });
+  return { close };
+})();
 function loadDoc(d) { doc = Object.assign(newDoc(), d); doc.id = d.id; undoS.length = redoS.length = 0; editId = null; pick = null; $('#pickbar').hidden = true; $('#docname').value = doc.name; hiddenBodies.clear(); needFit = true; lastResult = { bodies: [], status: new Map(), sketches: [] }; renderAll(); setTab('feat'); regenSoon(10); save(); }
 function newDocument() { const d = newDoc(); d.id = rid('d'); loadDoc(d); }
 function loadExample() {
