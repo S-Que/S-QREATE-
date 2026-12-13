@@ -109,7 +109,8 @@ function regen() {
   const { rdoc, exprErr } = resolveDoc(); exprErrors = exprErr;
   lastReq = ++reqId; const t = performance.now(); regenT0 = t;
   const showSketches = []; const ef = editing();
-  if (ef && ef.type === 'sketch') showSketches.push(ef.id);
+  for (const s of doc.features) if (s.type === 'sketch' && !s.suppressed && s.entities.length && !doc.features.some(x => x.sketch === s.id)) showSketches.push(s.id);
+  if (ef && ef.type === 'sketch' && !showSketches.includes(ef.id)) showSketches.push(ef.id);
   worker.postMessage({ type: 'regen', req: lastReq, doc: rdoc, tol: 0.05, showSketches });
 }
 let regenT0 = 0;
@@ -166,7 +167,7 @@ function buildScene() {
   for (const s of lastResult.sketches) {
     if (!s.L) continue;
     const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(s.L, 3));
-    const l = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x35d0ff, depthTest: false })); l.renderOrder = 5; skGroup.add(l);
+    const l = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: s.id === editId ? 0x35d0ff : 0x4f86a0, depthTest: false })); l.renderOrder = s.id === editId ? 6 : 5; skGroup.add(l);
   }
 }
 function bounds() {
@@ -384,7 +385,7 @@ $('#pickdone').onclick = stopPick;
 
 function renderEdit() {
   const host = $('#tab-edit'), f = editing(); host.replaceChildren();
-  if (draw && (!f || f.id !== draw.fid)) exitDraw(true);
+  if (draw && (!f || f.id !== draw.fid)) exitDraw(true, true);
   if (!f) { host.append(h('div', { class: 'muted', style: 'padding:18px 6px', text: 'Select a feature in the Features tab, or add one above.' })); return; }
   $('#pickbar').hidden = !pick;
   host.append(h('div', { class: 'f', style: 'grid-template-columns:96px 1fr' }, ...field('Name', txtIn(f, 'name'))));
@@ -393,7 +394,7 @@ function renderEdit() {
   const rerender = () => renderEdit();
   if (f.type === 'sketch') {
     add(field('Plane', selIn(f, 'plane', ['XY', 'XZ', 'YZ'])), field('Offset', numIn(f, 'offset'), 'along the plane normal (mm)'));
-    host.append(h('div', { class: 'acts' }, h('button', { class: draw ? 'pri' : '', text: draw ? '✓ Done drawing' : '✏ Draw on sketch', onclick: () => draw ? exitDraw() : startDraw(f) })));
+    host.append(h('div', { class: 'acts' }, h('button', { class: draw ? 'pri' : '', text: draw ? '✓ Done drawing' : '✏ Draw on sketch', onclick: () => draw ? doneDraw() : startDraw(f) }), h('button', { text: '⬒ Extrude this', onclick: () => extrudeFrom(f.id) })));
     host.append(h('div', { class: 'h', text: 'Shapes' }));
     f.entities.forEach((e, i) => host.append(entityCard(f, e, i)));
     host.append(h('div', { class: 'acts' }, ...[['rect', 'Rectangle'], ['circle', 'Circle'], ['polygon', 'Polygon'], ['slot', 'Slot'], ['poly', 'Polyline']].map(([t, l]) => h('button', { text: '+ ' + l, onclick: () => { snap(); f.entities.push(newEntity(t, f.entities.length ? 'sub' : 'add')); changed(); rerender(); } }))));
@@ -572,7 +573,7 @@ function drawPreview() {
   $('#drawinfo').textContent = readout(draw);
 }
 function startDraw(f) {
-  if (draw) exitDraw(true);
+  if (draw) exitDraw(true, true);
   draw = { fid: f.id, tool: 'rect', op: 'add', pts: [], cur: null, stage: 0, slotW: 6, ptrs: new Set(), sp: [], saved: { l: controls.mouseButtons.LEFT, t: { ...controls.touches }, ph: document.documentElement.style.getPropertyValue('--ph') } };
   draw.sp = snapPts(f);
   controls.mouseButtons.LEFT = -1; controls.touches = { ONE: -1, TWO: THREE.TOUCH.DOLLY_PAN };
@@ -581,7 +582,7 @@ function startDraw(f) {
   setView(f.plane === 'XZ' ? 'front' : f.plane === 'YZ' ? 'right' : 'top');
   if (tab === 'edit') renderEdit();
 }
-function exitDraw(quiet) {
+function exitDraw(quiet, keep) {
   if (!draw) return; const s = draw.saved; draw = null;
   controls.mouseButtons.LEFT = s.l; controls.touches = s.t; document.documentElement.style.setProperty('--ph', s.ph || '');
   $('#drawbar').hidden = true; $('#dimbar').hidden = true; drawPreview();
@@ -593,9 +594,20 @@ function syncDrawBar() {
 }
 for (const b of document.querySelectorAll('#drawbar [data-tool]')) b.onclick = () => { if (!draw) return; draw.tool = b.dataset.tool; draw.pts = []; draw.stage = 0; $('#dimbar').hidden = true; syncDrawBar(); drawPreview(); };
 $('#dOp').onclick = () => { if (draw) { draw.op = draw.op === 'add' ? 'sub' : 'add'; syncDrawBar(); } };
-$('#dDone').onclick = () => exitDraw();
+function dropIfEmpty(fid) {
+  const f = doc.features.find(x => x.id === fid);
+  if (f && f.type === 'sketch' && !f.entities.length && !doc.features.some(x => x.sketch === f.id)) { snap(); doc.features.splice(doc.features.indexOf(f), 1); if (editId === f.id) editId = null; renderAll(); changed(); }
+}
+function doneDraw() { const id = draw?.fid; exitDraw(); if (id) dropIfEmpty(id); }
+function extrudeFrom(skId) {
+  const f = doc.features.find(x => x.id === skId); if (!f || !f.entities.length) { toast('Draw a shape first'); return; }
+  if (draw) exitDraw(true, true);
+  addFeature('extrude'); const ef = editing(); if (!ef) return; ef.sketch = skId; setTab('edit'); changed(true); setView('iso'); toast('Extrude created — set the distance below');
+}
+$('#dDone').onclick = () => doneDraw();
+$('#dExt').onclick = () => draw && extrudeFrom(draw.fid);
 $('#dClose').onclick = () => finishPoly();
-addEventListener('keydown', e => { if (!draw || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return; if (e.key === 'Escape') { if (draw.pts.length) { draw.pts = []; draw.stage = 0; drawPreview(); } else exitDraw(); } if (e.key === 'Enter') finishPoly(); });
+addEventListener('keydown', e => { if (!draw || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return; if (e.key === 'Escape') { if (draw.pts.length) { draw.pts = []; draw.stage = 0; drawPreview(); } else doneDraw(); } if (e.key === 'Enter') finishPoly(); });
 function commit(ent) {
   const f = doc.features.find(x => x.id === draw.fid); if (!f) return;
   snap(); ent.op = draw.op; f.entities.push(ent); changed(); draw.pts = []; draw.stage = 0; draw.sp = snapPts(f); drawPreview(); showDim(f, ent);
@@ -736,4 +748,4 @@ renderAddbar();
   startKernel();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
-window.sq = { get doc() { return doc; }, set doc(d) { doc = d; }, addFeature, regen, loadDoc, loadExample, get result() { return lastResult; }, setView, controls, pickPlane, startDraw, exitDraw, get draw() { return draw; }, exportSTL, scene, camera, elGroupAt, toggleRef, setTab, get editId() { return editId; }, set editId(v) { editId = v; } };
+window.sq = { get doc() { return doc; }, set doc(d) { doc = d; }, addFeature, regen, loadDoc, loadExample, get result() { return lastResult; }, setView, controls, extrudeFrom, pickPlane, startDraw, exitDraw, get draw() { return draw; }, exportSTL, scene, camera, elGroupAt, toggleRef, setTab, get editId() { return editId; }, set editId(v) { editId = v; } };
