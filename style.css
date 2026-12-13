@@ -45,3 +45,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--ac)}text
 
 #drawbar button{padding:6px 8px;font-size:12.5px}
 @media(max-width:820px){#vcube{top:56px}#vbar{right:8px}}
+
+.fld{display:contents}
+.card .f{grid-template-columns:1fr 1fr;gap:8px 10px;align-items:start}
+.card .fld{display:flex;flex-direction:column;gap:3px;min-width:0}.card .fld:has(textarea){grid-column:1/-1}
+.card .fld input{width:100%}

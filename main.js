@@ -33,7 +33,7 @@ function defaultFeature(type) {
   const f = { id: rid('f'), type, name: '', suppressed: false };
   const lastSketch = [...doc.features].reverse().find(x => x.type === 'sketch');
   const hasBody = lastResult.bodies.some(b => !b.error);
-  if (type === 'sketch') Object.assign(f, { plane: 'XY', offset: 0, entities: [{ t: 'rect', cx: 0, cy: 0, w: 40, h: 30, r: 0, op: 'add' }] });
+  if (type === 'sketch') Object.assign(f, { plane: 'XY', offset: 0, entities: [] });
   if (type === 'extrude') Object.assign(f, { sketch: lastSketch?.id || '', distance: 10, dir: 'one', op: hasBody ? 'join' : 'new', target: '', bodyName: '' });
   if (type === 'revolve') Object.assign(f, { sketch: lastSketch?.id || '', axis: 'v', angle: 360, op: hasBody ? 'join' : 'new', target: '', bodyName: '' });
   if (type === 'fillet') Object.assign(f, { body: '', edges: [], radius: 1 });
@@ -119,7 +119,7 @@ function onRegen(m) {
   $('#kstat').textContent = `rebuilt in ${Math.round(performance.now() - regenT0)} ms`;
   buildScene(); renderFeatures(); renderBodies(); updateStat(); refreshHighlights();
   const bad = [...st.values()].find(s => s.ok === false);
-  if (bad) { const f = doc.features.find(x => x.id === bad.id); showToast(`${f?.name || 'Feature'}: ${bad.error}`); } else hideToast();
+  if (bad && bad.error === 'Sketch is empty') hideToast(); else if (bad) { const f = doc.features.find(x => x.id === bad.id); showToast(`${f?.name || 'Feature'}: ${bad.error}`); } else hideToast();
   if (needFit) { needFit = false; fitView(); }
   refreshEditStatus();
 }
@@ -185,7 +185,7 @@ function setView(name, fit = true) {
 const fitView = () => setView('iso');
 function resize() { const r = cv.parentElement.getBoundingClientRect(); renderer.setSize(r.width, r.height, false); camera.aspect = r.width / Math.max(1, r.height); camera.updateProjectionMatrix(); }
 new ResizeObserver(resize).observe($('#view')); resize();
-(function loop() { requestAnimationFrame(loop); dl.position.copy(camera.position).add(new THREE.Vector3(60, -40, 120)); controls.update(); renderer.render(scene, camera); window.__cubeSync?.(); })();
+(function loop() { requestAnimationFrame(loop); dl.position.copy(camera.position).add(new THREE.Vector3(60, -40, 120)); controls.update(); renderer.render(scene, camera); window.__cubeSync?.(); window.__planesTick?.(); })();
 for (const b of document.querySelectorAll('#vbar [data-v]')) b.onclick = () => setView(b.dataset.v);
 $('#bEdges').onclick = (e) => { showEdges = !showEdges; e.target.classList.toggle('on', showEdges); bodyObjs.forEach(o => o.edges.visible = showEdges); };
 
@@ -357,7 +357,7 @@ function renderFeatures() {
 }
 
 // ============================== UI: edit panel ==============================
-function field(label, input, hint) { return [h('label', { text: label }), input, hint ? h('div', { class: 'hint', text: hint }) : null]; }
+function field(label, input, hint) { return [h('div', { class: 'fld' }, h('label', { text: label }), input, ...(hint ? [h('div', { class: 'hint', text: hint })] : []))]; }
 function numIn(obj, key, onCh) {
   const inp = h('input', { type: 'text', inputmode: 'text', value: obj[key] ?? '', autocomplete: 'off', spellcheck: 'false' });
   const hint = h('span');
@@ -654,6 +654,42 @@ const endPtr = (e) => {
   drawPreview();
 };
 cv.addEventListener('pointerup', endPtr); cv.addEventListener('pointercancel', e => { if (draw) { draw.ptrs.delete(e.pointerId); draw.press = false; } });
+
+// ============================== plane tiles ==============================
+const planesGroup = new THREE.Group(); planesGroup.visible = false; scene.add(planesGroup); let showPlanes = false, planesKey = 0;
+const PLN = { XY: [0x4a8fe0, 'Top (XY)'], XZ: [0x3fb27f, 'Front (XZ)'], YZ: [0xe5534b, 'Right (YZ)'] };
+function buildPlanes(S) {
+  for (const c of [...planesGroup.children]) { planesGroup.remove(c); c.geometry?.dispose(); c.material?.map?.dispose(); c.material?.dispose(); }
+  const cur = editing()?.type === 'sketch' ? editing().plane : null;
+  for (const [k, [col, lab]] of Object.entries(PLN)) {
+    const g = new THREE.PlaneGeometry(S, S); if (k === 'XZ') g.rotateX(Math.PI / 2); if (k === 'YZ') g.rotateY(Math.PI / 2);
+    const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: k === cur ? 0.3 : 0.15, side: THREE.DoubleSide, depthWrite: false }));
+    mesh.userData.pl = k; mesh.renderOrder = -1; planesGroup.add(mesh);
+    const hs = S / 2, q = k === 'XY' ? [[-hs, -hs, 0], [hs, -hs, 0], [hs, hs, 0], [-hs, hs, 0]] : k === 'XZ' ? [[-hs, 0, -hs], [hs, 0, -hs], [hs, 0, hs], [-hs, 0, hs]] : [[0, -hs, -hs], [0, hs, -hs], [0, hs, hs], [0, -hs, hs]];
+    const ln = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(q.map(p => new THREE.Vector3(...p))), new THREE.LineBasicMaterial({ color: col, depthTest: false })); ln.renderOrder = 3; planesGroup.add(ln);
+    const cv2 = document.createElement('canvas'); cv2.width = 256; cv2.height = 64; const x = cv2.getContext('2d');
+    x.font = 'bold 34px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#' + col.toString(16).padStart(6, '0'); x.fillText(lab, 128, 34);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv2), depthTest: false, transparent: true })); sp.scale.set(S * 0.36, S * 0.09, 1); sp.renderOrder = 4;
+    sp.position.set(...(k === 'XY' ? [hs * 0.6, hs * 0.88, 0] : k === 'XZ' ? [hs * 0.6, 0, hs * 0.88] : [0, hs * 0.6, hs * 0.88])); planesGroup.add(sp);
+  }
+}
+window.__planesTick = () => {
+  const f = editing(), want = !draw && (showPlanes || (f?.type === 'sketch' && !f.entities.length && tab === 'edit'));
+  planesGroup.visible = want; if (!want) { planesKey = 0; return; }
+  const S = Math.max(60, Math.round(bounds().getSize(new THREE.Vector3()).length() * 0.9 / 10) * 10), key = S + (f?.plane || '') + (f?.type || '');
+  if (key !== planesKey) { planesKey = key; buildPlanes(S); }
+};
+function pickPlane(pl) {
+  let f = editing(); if (!f || f.type !== 'sketch') { addFeature('sketch'); f = editing(); if (!f) return; }
+  snap(); f.plane = pl; f.offset = 0; setTab('edit'); changed(); startDraw(f);
+}
+$('#bPlanes').onclick = (e) => { showPlanes = !showPlanes; e.target.classList.toggle('on', showPlanes); };
+cv.addEventListener('pointerup', e => {
+  if (!planesGroup.visible || draw || pick || e.button === 2 || !down1 || Math.hypot(e.clientX - down1.x, e.clientY - down1.y) > 8 || performance.now() - down1.t > 350) { return; }
+  ray.setFromCamera(ndc(e), camera);
+  const hit = ray.intersectObjects(planesGroup.children.filter(c => c.isMesh))[0]; if (hit) { lastUp = 0; pickPlane(hit.object.userData.pl); }
+});
+let down1 = null; cv.addEventListener('pointerdown', e => { down1 = { x: e.clientX, y: e.clientY, t: performance.now() }; });
 function loadDoc(d) { doc = Object.assign(newDoc(), d); doc.id = d.id; undoS.length = redoS.length = 0; editId = null; pick = null; $('#pickbar').hidden = true; $('#docname').value = doc.name; hiddenBodies.clear(); needFit = true; lastResult = { bodies: [], status: new Map(), sketches: [] }; renderAll(); setTab('feat'); regenSoon(10); save(); }
 function newDocument() { const d = newDoc(); d.id = rid('d'); loadDoc(d); }
 function loadExample() {
@@ -700,4 +736,4 @@ renderAddbar();
   startKernel();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
-window.sq = { get doc() { return doc; }, set doc(d) { doc = d; }, addFeature, regen, loadDoc, loadExample, get result() { return lastResult; }, setView, controls, startDraw, exitDraw, get draw() { return draw; }, exportSTL, scene, camera, elGroupAt, toggleRef, setTab, get editId() { return editId; }, set editId(v) { editId = v; } };
+window.sq = { get doc() { return doc; }, set doc(d) { doc = d; }, addFeature, regen, loadDoc, loadExample, get result() { return lastResult; }, setView, controls, pickPlane, startDraw, exitDraw, get draw() { return draw; }, exportSTL, scene, camera, elGroupAt, toggleRef, setTab, get editId() { return editId; }, set editId(v) { editId = v; } };
