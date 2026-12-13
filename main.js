@@ -1,6 +1,6 @@
 // S-Qubed CAD - UI, document model, viewer. Geometry runs in kernel-worker.js (OpenCascade).
 import * as THREE from 'three';
-import { OrbitControls } from './vendor/OrbitControls.js';
+import { OrbitControls } from './OrbitControls.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const h = (tag, props = {}, ...kids) => {

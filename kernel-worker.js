@@ -1,6 +1,6 @@
 // S-Qubed CAD - geometry kernel worker (OpenCascade via replicad). Runs off the UI thread.
-import opencascade from './vendor/replicad_single.js';
-import * as R from './vendor/replicad.js';
+import opencascade from './replicad_single.js';
+import * as R from './replicad.js';
 
 const NORMAL = { XY: [0, 0, 1], XZ: [0, -1, 0], YZ: [1, 0, 0] };   // replicad plane normals
 const UAX = { XY: [1, 0, 0], XZ: [1, 0, 0], YZ: [0, 1, 0] };          // sketch u axis in world
@@ -19,7 +19,7 @@ const post = (m, t) => self.postMessage(m, t || []);
 
 async function init(wasmBinary) {
   const t0 = performance.now();
-  const oc = await opencascade(wasmBinary ? { wasmBinary } : { locateFile: () => new URL('./vendor/replicad_single.wasm', import.meta.url).href });
+  const oc = await opencascade(wasmBinary ? { wasmBinary } : { locateFile: () => new URL('./replicad_single.wasm', import.meta.url).href });
   R.setOC(oc);
   ready = true;
   post({ type: 'ready', ms: Math.round(performance.now() - t0) });
