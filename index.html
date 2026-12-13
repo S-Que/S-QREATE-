@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1">
+<meta name="theme-color" content="#14171c"><meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="icon" href="icons/icon-192.png"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icons/icon-192.png">
+<title>S-Qubed CAD</title><link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script></head>
+<body>
+<header id="top">
+  <div class="brand">S³ <b>CAD</b></div>
+  <input id="docname" value="Untitled" spellcheck="false" aria-label="Document name">
+  <button id="bUndo" title="Undo" disabled>↶</button><button id="bRedo" title="Redo" disabled>↷</button>
+  <span class="grow"></span><span id="kstat" class="muted">kernel…</span>
+  <button id="bFile">File ▾</button>
+</header>
+<main id="main">
+  <section id="view"><canvas id="cv"></canvas>
+    <div id="vbar"><button data-v="iso">Iso</button><button data-v="front">Front</button><button data-v="top">Top</button><button data-v="right">Right</button><button data-v="fit">Fit</button><button id="bEdges" class="on">Edges</button><button id="bOrbL" title="Left-drag also rotates (trackpad)">L-orbit</button></div>
+    <div id="vcube"><div class="vbox"></div></div>
+    <div id="pickbar" hidden><span id="picktxt"></span><button id="pickdone">Done</button></div>
+    <div id="dimbar" hidden></div>
+    <div id="drawbar" hidden><button data-tool="rect">▭ Rect</button><button data-tool="circle">◯ Circle</button><button data-tool="slot">⬭ Slot</button><button data-tool="poly">⌇ Line</button><button id="dClose" hidden>Close</button><button id="dOp">Add</button><button id="dDone" class="pri">Done</button><span id="drawinfo"></span></div>
+    <div id="toast" hidden></div><div id="load"><div>Loading geometry kernel…<small>first run downloads ~23 MB, then works offline</small></div></div>
+  </section>
+  <aside id="panel">
+    <div id="grab"></div>
+    <nav id="tabs"><button data-t="feat" class="on">Features</button><button data-t="edit">Edit</button><button data-t="par">Parameters</button><button data-t="bod">Bodies</button></nav>
+    <div id="addbar"></div>
+    <div id="tab-feat" class="tab"></div><div id="tab-edit" class="tab" hidden></div><div id="tab-par" class="tab" hidden></div><div id="tab-bod" class="tab" hidden></div>
+  </aside>
+</main>
+<footer id="stat"></footer>
+<div id="menu" hidden></div><div id="modal" hidden></div>
+<input type="file" id="fileIn" accept=".sqcad,.json" hidden>
+<script type="module" src="main.js"></script>
+</body></html>

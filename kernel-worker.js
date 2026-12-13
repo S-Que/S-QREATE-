@@ -1,0 +1,244 @@
+// S-Qubed CAD - geometry kernel worker (OpenCascade via replicad). Runs off the UI thread.
+import opencascade from './vendor/replicad_single.js';
+import * as R from './vendor/replicad.js';
+
+const NORMAL = { XY: [0, 0, 1], XZ: [0, -1, 0], YZ: [1, 0, 0] };   // replicad plane normals
+const UAX = { XY: [1, 0, 0], XZ: [1, 0, 0], YZ: [0, 1, 0] };          // sketch u axis in world
+const VAX = { XY: [0, 1, 0], XZ: [0, 0, 1], YZ: [0, 0, 1] };          // sketch v axis in world
+const AX = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
+let ready = false;
+let cache = [];            // prefix cache: [{key, bodies: Map, sketches: Map, order: []}]
+
+function errText(e, f) {
+  if (e && e.message && !/WebAssembly/.test(String(e))) return e.message;
+  const what = { fillet: 'Fillet', chamfer: 'Chamfer', shell: 'Shell', extrude: 'Extrude', revolve: 'Revolve', pattern: 'Pattern', mirror: 'Mirror' }[f.type] || 'Feature';
+  const tip = { fillet: 'the radius may be too large for the neighbouring faces, or the edges conflict', chamfer: 'the distance may be too large for the neighbouring faces', shell: 'the thickness may be too large or the faces cannot be opened' }[f.type] || 'check the inputs';
+  return `${what} failed - ${tip}. Try a smaller value or different edges.`;
+}
+const post = (m, t) => self.postMessage(m, t || []);
+
+async function init(wasmBinary) {
+  const t0 = performance.now();
+  const oc = await opencascade(wasmBinary ? { wasmBinary } : { locateFile: () => new URL('./vendor/replicad_single.wasm', import.meta.url).href });
+  R.setOC(oc);
+  ready = true;
+  post({ type: 'ready', ms: Math.round(performance.now() - t0) });
+}
+
+// ---------- sketch ----------
+function entityDrawing(e) {
+  switch (e.t) {
+    case 'rect': {
+      let d = e.r > 0 ? R.drawRoundedRectangle(e.w, e.h, Math.min(e.r, e.w / 2 - 1e-3, e.h / 2 - 1e-3)) : R.drawRectangle(e.w, e.h);
+      return d.translate(e.cx, e.cy);
+    }
+    case 'circle': return R.drawCircle(e.d / 2).translate(e.cx, e.cy);
+    case 'polygon': return R.drawPolysides(e.d / 2, Math.max(3, Math.round(e.n))).translate(e.cx, e.cy);
+    case 'slot': {
+      const dx = e.x2 - e.x1, dy = e.y2 - e.y1, L = Math.hypot(dx, dy);
+      if (L < 1e-6) return R.drawCircle(e.w / 2).translate(e.x1, e.y1);
+      const ang = Math.atan2(dy, dx) * 180 / Math.PI;
+      return R.drawRoundedRectangle(L + e.w, e.w, e.w / 2 - 1e-3).rotate(ang).translate((e.x1 + e.x2) / 2, (e.y1 + e.y2) / 2);
+    }
+    case 'poly': {
+      if (!e.pts || e.pts.length < 3) throw new Error('Polyline needs 3+ points');
+      let p = R.draw(e.pts[0]);
+      for (let i = 1; i < e.pts.length; i++) p = p.lineTo(e.pts[i]);
+      return p.close();
+    }
+  }
+  throw new Error('Unknown sketch entity ' + e.t);
+}
+function buildDrawing(f) {
+  let d = null;
+  for (const e of f.entities || []) {
+    if (e.hidden) continue;
+    const g = entityDrawing(e);
+    if (e.op === 'sub') { if (d) d = d.cut(g); }
+    else d = d ? d.fuse(g) : g;
+  }
+  if (!d) throw new Error('Sketch is empty');
+  return d;
+}
+const onPlane = (sk) => buildDrawing(sk.feat).sketchOnPlane(sk.plane, sk.offset || 0);
+
+// ---------- references ----------
+function nearest(list, p) {
+  const v = R.makeVertex(p); let best = null, bd = Infinity;
+  for (const e of list) { const d = R.measureDistanceBetween(e, v); if (d < bd) { bd = d; best = e; } }
+  return { el: best, d: bd };
+}
+function resolve(list, refs, what) {
+  const out = [];
+  for (const r of refs || []) {
+    const { el, d } = nearest(list, r.p);
+    if (!el || d > (r.tol ?? 4.0)) throw new Error(`${what} reference lost (${d.toFixed(2)} mm away) - reselect it`);
+    out.push(el);
+  }
+  if (!out.length) throw new Error(`Select at least one ${what.toLowerCase()}`);
+  return out;
+}
+
+// ---------- features ----------
+function getBody(st, name) {
+  const n = name || st.order[st.order.length - 1];
+  const b = st.bodies.get(n);
+  if (!b) throw new Error(n ? `Body "${n}" not found` : 'No body yet');
+  return [n, b];
+}
+function applyOp(st, f, shape) {
+  if (f.op === 'new' || !st.order.length) {
+    let n = f.bodyName || `Part ${st.order.length + 1}`;
+    while (st.bodies.has(n)) n += '′';
+    st.bodies.set(n, shape); st.order.push(n); return;
+  }
+  const [n, b] = getBody(st, f.target);
+  let r;
+  if (f.op === 'join') r = b.fuse(shape);
+  else if (f.op === 'cut') r = b.cut(shape);
+  else if (f.op === 'intersect') r = b.intersect(shape);
+  else throw new Error('Unknown operation ' + f.op);
+  st.bodies.set(n, r);
+}
+const scl = (v, s) => v.map(x => x * s);
+const add = (a, b) => a.map((x, i) => x + b[i]);
+
+function runFeature(st, f) {
+  switch (f.type) {
+    case 'sketch': {
+      buildDrawing(f);   // validate now so errors show on this feature; rebuilt fresh on use
+      st.sketches.set(f.id, { feat: f, plane: f.plane, offset: f.offset || 0 });
+      return;
+    }
+    case 'extrude': {
+      const sk = st.sketches.get(f.sketch); if (!sk) throw new Error('Pick a sketch');
+      const d = f.distance; if (!(Math.abs(d) > 1e-6)) throw new Error('Distance must be non-zero');
+      const n = NORMAL[sk.plane];
+      let s;
+      if (f.dir === 'symmetric') s = onPlane(sk).extrude(d).translate(scl(n, -d / 2));
+      else s = onPlane(sk).extrude(f.dir === 'reverse' ? -d : d);
+      applyOp(st, f, s); return;
+    }
+    case 'revolve': {
+      const sk = st.sketches.get(f.sketch); if (!sk) throw new Error('Pick a sketch');
+      const axis = f.axis === 'v' ? VAX[sk.plane] : UAX[sk.plane];
+      const origin = scl(NORMAL[sk.plane], sk.offset || 0);
+      const s = onPlane(sk).revolve(axis, { origin, angle: f.angle || 360 });
+      applyOp(st, f, s); return;
+    }
+    case 'fillet': case 'chamfer': {
+      const [n, b] = getBody(st, f.body);
+      const es = resolve(b.edges, f.edges, 'Edge');
+      const val = f.type === 'fillet' ? f.radius : f.distance;
+      if (!(val > 0)) throw new Error('Size must be > 0');
+      const fn = (e) => es.some(t => t.isSame(e)) ? val : null;
+      st.bodies.set(n, f.type === 'fillet' ? b.fillet(fn) : b.chamfer(fn));
+      return;
+    }
+    case 'shell': {
+      const [n, b] = getBody(st, f.body);
+      const fs = resolve(b.faces, f.faces, 'Face');
+      const pts = (f.faces || []).map(r => r.p);
+      st.bodies.set(n, b.shell(f.thickness, ff => ff.either(pts.map(p => (x) => x.containsPoint(p)))));
+      return;
+    }
+    case 'mirror': {
+      const [n, b] = getBody(st, f.body);
+      const o = f.offset || 0, origin = f.plane === 'XY' ? [0, 0, o] : f.plane === 'XZ' ? [0, o, 0] : [o, 0, 0];
+      const m = b.clone().mirror(f.plane, origin);
+      if (f.mode === 'new') applyOp(st, { op: 'new', bodyName: f.bodyName || n + ' mirror' }, m);
+      else st.bodies.set(n, b.fuse(m));
+      return;
+    }
+    case 'pattern': {
+      const [n, b] = getBody(st, f.body);
+      const cnt = Math.max(2, Math.round(f.count || 2));
+      let r = b;
+      for (let i = 1; i < cnt; i++) {
+        let c = b.clone();
+        if (f.kind === 'circular') c = c.rotate((f.angle || 360) / (f.angle >= 360 || !f.angle ? cnt : cnt - 1) * i, [0, 0, 0], AX[f.axis] || [0, 0, 1]);
+        else c = c.translate(scl(AX[f.axis] || [1, 0, 0], (f.spacing || 10) * i));
+        r = r.fuse(c);
+      }
+      st.bodies.set(n, r); return;
+    }
+  }
+  throw new Error('Unknown feature ' + f.type);
+}
+
+function cloneState(s) { return { bodies: new Map(s.bodies), sketches: new Map(s.sketches), order: s.order.slice() }; }
+
+function compute(doc) {
+  const feats = doc.features;
+  const stop = Math.min(doc.rollback ?? feats.length, feats.length);
+  const status = [];
+  // find reusable prefix
+  let i = 0, st = { bodies: new Map(), sketches: new Map(), order: [] };
+  while (i < stop && cache[i] && cache[i].key === JSON.stringify(feats[i])) { st = cache[i]; status.push(cache[i].status); i++; }
+  st = cloneState(st);
+  cache.length = i;
+  for (; i < stop; i++) {
+    const f = feats[i];
+    const t0 = performance.now();
+    let s = { id: f.id, ok: true };
+    if (!f.suppressed) {
+      try { runFeature(st, f); }
+      catch (e) { s = { id: f.id, ok: false, error: errText(e, f) }; }
+    } else s.suppressed = true;
+    s.ms = Math.round(performance.now() - t0);
+    status.push(s);
+    cache[i] = { key: JSON.stringify(f), ...cloneState(st), status: s };
+  }
+  for (let j = stop; j < feats.length; j++) status.push({ id: feats[j].id, rolledBack: true });
+  return { st, status };
+}
+
+function regen(doc, opts) {
+  const { st, status } = compute(doc);
+  const out = [], tr = [];
+  for (const name of st.order) {
+    const b = st.bodies.get(name);
+    try {
+      const m = b.mesh({ tolerance: opts.tol || 0.05, angularTolerance: 0.25 });
+      const e = b.meshEdges({ tolerance: opts.tol || 0.05, angularTolerance: 0.25 });
+      const V = new Float32Array(m.vertices), N = new Float32Array(m.normals), T = new Uint32Array(m.triangles), L = new Float32Array(e.lines);
+      let vol = 0, area = 0; try { vol = R.measureVolume(b); area = R.measureArea(b); } catch (_) {}
+      const bb = b.boundingBox.bounds;
+      out.push({ name, V, N, T, L, faceGroups: m.faceGroups, edgeGroups: e.edgeGroups, vol, area, bb });
+      tr.push(V.buffer, N.buffer, T.buffer, L.buffer);
+    } catch (e) { out.push({ name, error: 'Mesh failed: ' + e.message }); }
+  }
+  const sk = [];
+  for (const id of opts.showSketches || []) {
+    const s = st.sketches.get(id); if (!s) continue;
+    try {
+      const w = onPlane(s);
+      const wv = w.wires; let ws = typeof wv === 'function' ? w.wires() : (wv || w.wire);
+      const list = [], walk = (x) => { if (!x) return; if (Array.isArray(x)) x.forEach(walk); else list.push(x); };
+      walk(ws);
+      const parts = [];
+      for (const x of list) parts.push(...x.meshEdges({ tolerance: 0.02, angularTolerance: 0.1 }).lines);
+      const L = new Float32Array(parts); sk.push({ id, L }); tr.push(L.buffer);
+    } catch (e) { sk.push({ id, error: e.message + " @ " + String(e.stack).split("\n").slice(1,4).join(" | ") }); }
+  }
+  return { msg: { type: 'regen', req: opts.req, status, bodies: out, sketches: sk }, tr };
+}
+
+async function exportStep(doc, names) {
+  const { st } = compute(doc);
+  if (!st.order.length) throw new Error('Nothing to export');
+  const shapes = (names && names.length ? names : st.order).map(n => st.bodies.get(n)).filter(Boolean);
+  const c = shapes.length === 1 ? shapes[0] : R.makeCompound(shapes);
+  return await c.blobSTEP().arrayBuffer();
+}
+
+self.onmessage = async (ev) => {
+  const m = ev.data;
+  try {
+    if (m.type === 'init') return await init(m.wasmBinary);
+    if (!ready) return post({ type: 'error', req: m.req, error: 'Kernel not ready' });
+    if (m.type === 'regen') { const { msg, tr } = regen(m.doc, m); return post(msg, tr); }
+    if (m.type === 'reset') { cache = []; return post({ type: 'reset', req: m.req }); }
+    if (m.type === 'step') { const buf = await exportStep(m.doc, m.names); return post({ type: 'step', req: m.req, buf }, [buf]); }
+  } catch (e) { post({ type: 'error', req: m.req, error: (e && e.message) || String(e) }); }
+};
