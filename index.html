@@ -26,19 +26,26 @@
 <symbol id="i-rect" viewBox="0 0 24 24"><rect x="3.5" y="6" width="17" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.7"/><g fill="#4a8fe0"><circle cx="3.5" cy="6" r="1.6"/><circle cx="20.5" cy="18" r="1.6"/></g></symbol>
 <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="1.6" fill="#4a8fe0"/></symbol>
 <symbol id="i-slot" viewBox="0 0 24 24"><rect x="2.5" y="8" width="19" height="8" rx="4" fill="none" stroke="currentColor" stroke-width="1.7"/><g fill="#4a8fe0"><circle cx="6.5" cy="12" r="1.5"/><circle cx="17.5" cy="12" r="1.5"/></g></symbol>
-<symbol id="i-poly" viewBox="0 0 24 24"><path d="M4 18l4-11 8 3 4 8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><g fill="#4a8fe0"><circle cx="4" cy="18" r="1.5"/><circle cx="8" cy="7" r="1.5"/><circle cx="16" cy="10" r="1.5"/><circle cx="20" cy="18" r="1.5"/></g></symbol>
+<symbol id="i-poly" viewBox="0 0 24 24"><path d="M5 18L19 6" stroke="currentColor" stroke-width="1.7"/><g fill="#4a8fe0"><circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/></g></symbol>
+<symbol id="i-cline" viewBox="0 0 24 24"><path d="M5 18L19 6" stroke="#b9a7e0" stroke-width="1.8" stroke-dasharray="3.5 2.6"/><g fill="#4a8fe0"><circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/></g></symbol>
+<symbol id="i-crect" viewBox="0 0 24 24"><rect x="3.5" y="6" width="17" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.7"/><g fill="#4a8fe0"><circle cx="12" cy="12" r="1.8"/><circle cx="20.5" cy="18" r="1.6"/></g></symbol>
+<symbol id="i-polygon" viewBox="0 0 24 24"><path d="M12 3.5l7.4 4.3v8.4L12 20.5l-7.4-4.3V7.8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.6" fill="#4a8fe0"/></symbol>
+<symbol id="i-tools" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="4" width="6.5" height="6.5" rx="1.2"/><circle cx="16.8" cy="7.2" r="3.3"/><path d="M4 20l6.5-6.5"/><path d="M13.5 20l3.3-6 3.3 6z" stroke-linejoin="round"/></g></symbol>
+<symbol id="i-push" viewBox="0 0 24 24"><path d="M3 17l5-4h13l-5 4z" fill="#4a8fe0"/><path d="M3 17h13v3.5H3z" fill="#2d5f9e"/><path d="M16 17l5-4v3.5l-5 4z" fill="#23507f"/><path d="M12 13V5" stroke="#f0a030" stroke-width="1.9"/><path d="M8.8 6.6L12 2.6l3.2 4z" fill="#f0a030"/></symbol>
 <symbol id="i-select" viewBox="0 0 24 24"><circle cx="6" cy="17" r="2.6" fill="#4a8fe0"/><path d="M8 15.2L18 6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="18.5" cy="5.5" r="3.4" fill="none" stroke="#f0a030" stroke-width="1.7"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5 10-11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
 </defs></svg>
 <main id="main">
   <section id="view"><canvas id="cv"></canvas>
-    <div id="vbar"><button data-v="iso">Iso</button><button data-v="front">Front</button><button data-v="top">Top</button><button data-v="right">Right</button><button data-v="fit">Fit</button><button id="bEdges" class="on">Edges</button><button id="bPlanes"><svg class="i"><use href="#i-plane"/></svg> Planes</button><button id="bOrbL" title="Left-drag also rotates (trackpad)">L-orbit</button></div>
+    <div id="vbar"><button id="bView" aria-haspopup="true">View ▾</button><button data-v="fit">Fit</button>
+      <div id="vmenu" hidden><div class="vg"><button data-v="iso">Iso</button><button data-v="front">Front</button><button data-v="back">Back</button><button data-v="top">Top</button><button data-v="bottom">Bottom</button><button data-v="left">Left</button><button data-v="right">Right</button></div>
+      <div class="vt"><button id="bEdges" class="on">Edges</button><button id="bGrid" class="on">Grid</button><button id="bPlanes">Planes</button><button id="bOrbL" title="Left-drag also rotates (trackpad)">Left-drag orbit</button></div></div></div>
     <div id="vcube"><div class="vbox"></div></div>
     <div id="pickbar" hidden><span id="picktxt"></span><button id="pickdone">Done</button></div>
-    <div id="labels"></div>
-    <div id="dock"><div id="dimbar" hidden></div><div id="ctx" hidden></div>
-    <div id="drawbar" hidden><button data-tool="select"><svg class="i"><use href="#i-select"/></svg> Select</button><button data-tool="rect"><svg class="i"><use href="#i-rect"/></svg> Rect</button><button data-tool="circle"><svg class="i"><use href="#i-circle"/></svg> Circle</button><button data-tool="slot"><svg class="i"><use href="#i-slot"/></svg> Slot</button><button data-tool="poly"><svg class="i"><use href="#i-poly"/></svg> Line</button><button id="dClose" hidden>Close</button><button id="dOp">Add</button><button id="dExt"><svg class="i"><use href="#i-extrude"/></svg> Extrude</button><button id="dDone" class="pri">Done</button><span id="drawinfo"></span></div></div>
+    <div id="labels"></div><div id="hval" hidden></div>
+    <div id="dock"><div id="dimbar" hidden></div><div id="ctx" hidden></div><div id="tgrid" hidden></div>
+    <div id="drawbar" hidden><button data-tool="select"><svg class="i"><use href="#i-select"/></svg> Select</button><button data-tool="rect"><svg class="i"><use href="#i-rect"/></svg> Rect</button><button data-tool="circle"><svg class="i"><use href="#i-circle"/></svg> Circle</button><button data-tool="poly"><svg class="i"><use href="#i-poly"/></svg> Line</button><button id="dTools"><svg class="i"><use href="#i-tools"/></svg> Tools</button><button id="dEnd" hidden>End line</button><button id="dClose" hidden>Close shape</button><button id="dOp">Add</button><button id="dExt"><svg class="i"><use href="#i-extrude"/></svg> Extrude</button><button id="dRev"><svg class="i"><use href="#i-revolve"/></svg> Revolve</button><button id="dDone" class="pri">Done</button><span id="drawinfo"></span></div></div>
     <div id="toast" hidden></div><div id="load"><div>Loading geometry kernel…<small>first run downloads ~23 MB, then works offline</small></div></div>
   </section>
   <aside id="panel">

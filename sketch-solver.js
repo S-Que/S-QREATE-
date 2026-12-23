@@ -18,7 +18,7 @@ export function lines(e) {
   const p = points(e);
   if (e.t === 'rect') return [[p[0], p[1]], [p[1], p[2]], [p[2], p[3]], [p[3], p[0]]];
   if (e.t === 'slot') return [[p[0], p[1]]];
-  if (e.t === 'poly') return p.map((q, i) => [q, p[(i + 1) % p.length]]);
+  if (e.t === 'poly') return (e.open ? p.slice(0, -1) : p).map((q, i) => [q, p[(i + 1) % p.length]]);
   return [];
 }
 const AXES = [[[0, 0], [1, 0]], [[0, 0], [0, 1]]];
@@ -166,4 +166,20 @@ export function options(ents, sel) {
     chain('eq', C);
   }
   return o;
+}
+
+// ---------- open lines: those that meet end to end become one closed shape, the rest stay as lines (axes, references) ----------
+export function joinLines(ents, tol = 1e-4) {
+  const nodes = [], node = (q) => { let i = nodes.findIndex(n => Math.hypot(n[0] - q[0], n[1] - q[1]) < tol); if (i < 0) { nodes.push(q); i = nodes.length - 1; } return i; };
+  let L = ents.filter(e => e.t === 'poly' && e.open && !e.con && e.pts.length > 1).map(e => ({ e, a: node(e.pts[0]), b: node(e.pts.at(-1)) }));
+  const deg = () => { const d = nodes.map(() => 0); for (const l of L) { d[l.a]++; d[l.b]++; } return d; };
+  for (let n = -1; n !== L.length;) { n = L.length; const d = deg(); L = L.filter(l => l.a === l.b || (d[l.a] > 1 && d[l.b] > 1)); }   // drop dangling lines
+  const d = deg(), used = new Set(), loops = new Map();
+  for (const s of L) {
+    if (used.has(s)) continue; const run = [s], pts = s.e.pts.slice(0, -1); let at = s.b, ok = d[s.a] === 2; used.add(s);
+    while (ok && at !== s.a) { ok = d[at] === 2; const n = L.find(l => !used.has(l) && (l.a === at || l.b === at)); if (!ok || !n || (n.e.op === 'sub') !== (s.e.op === 'sub')) { ok = false; break; } used.add(n); run.push(n); const q = n.a === at ? n.e.pts : n.e.pts.slice().reverse(); pts.push(...q.slice(0, -1)); at = n.a === at ? n.b : n.a; }
+    if (ok && pts.length > 2) loops.set(run.at(-1).e, { run: new Set(run.map(r => r.e)), shape: { t: 'poly', op: s.e.op, pts } });
+  }
+  const gone = new Set([...loops.values()].flatMap(l => [...l.run]));
+  return ents.flatMap(e => loops.has(e) ? [loops.get(e).shape] : gone.has(e) ? [] : [e]);
 }

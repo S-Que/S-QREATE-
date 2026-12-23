@@ -11,7 +11,7 @@ let cache = [];            // prefix cache: [{key, bodies: Map, sketches: Map, o
 
 function errText(e, f) {
   if (e && e.message && !/WebAssembly/.test(String(e))) return e.message;
-  const what = { fillet: 'Fillet', chamfer: 'Chamfer', shell: 'Shell', extrude: 'Extrude', revolve: 'Revolve', pattern: 'Pattern', mirror: 'Mirror' }[f.type] || 'Feature';
+  const what = { fillet: 'Fillet', chamfer: 'Chamfer', shell: 'Shell', extrude: 'Extrude', revolve: 'Revolve', pattern: 'Pattern', mirror: 'Mirror', push: 'Push/pull' }[f.type] || 'Feature';
   const tip = { fillet: 'the radius may be too large for the neighbouring faces, or the edges conflict', chamfer: 'the distance may be too large for the neighbouring faces', shell: 'the thickness may be too large or the faces cannot be opened' }[f.type] || 'check the inputs';
   return `${what} failed - ${tip}. Try a smaller value or different edges.`;
 }
@@ -52,12 +52,12 @@ function entityDrawing(e) {
 function buildDrawing(f) {
   let d = null;
   for (const e of f.entities || []) {
-    if (e.hidden) continue;
+    if (e.hidden || e.open) continue;   // open lines are references, not area
     const g = entityDrawing(e);
     if (e.op === 'sub') { if (d) d = d.cut(g); }
     else d = d ? d.fuse(g) : g;
   }
-  if (!d) throw new Error('Sketch is empty');
+  if (!d) throw new Error((f.entities || []).length ? 'No closed shape in this sketch - lines must meet end to end' : 'Sketch is empty');
   return d;
 }
 const onPlane = (sk) => buildDrawing(sk.feat).sketchOnPlane(sk.plane, sk.offset || 0);
@@ -106,7 +106,7 @@ const add = (a, b) => a.map((x, i) => x + b[i]);
 function runFeature(st, f) {
   switch (f.type) {
     case 'sketch': {
-      buildDrawing(f);   // validate now so errors show on this feature; rebuilt fresh on use
+      if (!(f.entities || []).length || f.entities.some(e => !e.open)) buildDrawing(f);   // validate now so errors show on this feature; rebuilt fresh on use
       st.sketches.set(f.id, { feat: f, plane: f.plane, offset: f.offset || 0 });
       return;
     }
@@ -121,8 +121,8 @@ function runFeature(st, f) {
     }
     case 'revolve': {
       const sk = st.sketches.get(f.sketch); if (!sk) throw new Error('Pick a sketch');
-      const axis = f.axis === 'v' ? VAX[sk.plane] : UAX[sk.plane];
-      const origin = scl(NORMAL[sk.plane], sk.offset || 0);
+      const axis = f.axD || (f.axis === 'v' ? VAX[sk.plane] : UAX[sk.plane]);
+      const origin = f.axO || scl(NORMAL[sk.plane], sk.offset || 0);
       const s = onPlane(sk).revolve(axis, { origin, angle: f.angle || 360 });
       applyOp(st, f, s); return;
     }
@@ -134,6 +134,13 @@ function runFeature(st, f) {
       const fn = (e) => es.some(t => t.isSame(e)) ? val : null;
       st.bodies.set(n, f.type === 'fillet' ? b.fillet(fn) : b.chamfer(fn));
       return;
+    }
+    case 'push': {
+      const [n, b] = getBody(st, f.body); if (!(f.faces || []).length) throw new Error('Pick a flat face');
+      if (Math.abs(f.distance) < 1e-6) return;
+      const [fc] = resolve(b.faces, f.faces.slice(0, 1), 'Face'); if (fc.geomType !== 'PLANE') throw new Error('Push/pull needs a flat face');
+      const v = fc.normalAt(), d = f.distance, tool = R.basicFaceExtrusion(fc, new R.Vector([v.x * d, v.y * d, v.z * d]));
+      st.bodies.set(n, d > 0 ? b.fuse(tool) : b.cut(tool)); return;
     }
     case 'shell': {
       const [n, b] = getBody(st, f.body);
@@ -212,11 +219,10 @@ function regen(doc, opts) {
   for (const id of opts.showSketches || []) {
     const s = st.sketches.get(id); if (!s) continue;
     try {
-      const w = onPlane(s);
-      const wv = w.wires; let ws = typeof wv === 'function' ? w.wires() : (wv || w.wire);
-      const list = [], walk = (x) => { if (!x) return; if (Array.isArray(x)) x.forEach(walk); else list.push(x); };
-      walk(ws);
-      const parts = [];
+      const list = [], walk = (x) => { if (!x) return; if (Array.isArray(x)) x.forEach(walk); else list.push(x); }, parts = [];
+      if (s.feat.entities.some(e => !e.open)) { const w = onPlane(s), wv = w.wires; walk(typeof wv === 'function' ? w.wires() : (wv || w.wire)); }
+      const W = (q) => add(add(scl(UAX[s.plane], q[0]), scl(VAX[s.plane], q[1])), scl(NORMAL[s.plane], s.offset));
+      for (const e of s.feat.entities) if (e.open) for (let i = 0; i + 1 < e.pts.length; i++) parts.push(...W(e.pts[i]), ...W(e.pts[i + 1]));
       for (const x of list) parts.push(...x.meshEdges({ tolerance: 0.02, angularTolerance: 0.1 }).lines);
       const L = new Float32Array(parts); sk.push({ id, L }); tr.push(L.buffer);
     } catch (e) { sk.push({ id, error: e.message + " @ " + String(e.stack).split("\n").slice(1,4).join(" | ") }); }

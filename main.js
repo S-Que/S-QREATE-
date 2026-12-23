@@ -21,7 +21,7 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 const FINISH = new Set(['fillet', 'chamfer']);
 const TYPES = {
   sketch: { label: 'Sketch', ic: '▭' }, extrude: { label: 'Extrude', ic: '⬒' }, revolve: { label: 'Revolve', ic: '◐' },
-  mirror: { label: 'Mirror', ic: '⧓' }, pattern: { label: 'Pattern', ic: '∷' }, shell: { label: 'Shell', ic: '▢' },
+  push: { label: 'Push/pull', ic: '⇕' }, mirror: { label: 'Mirror', ic: '⧓' }, pattern: { label: 'Pattern', ic: '∷' }, shell: { label: 'Shell', ic: '▢' },
   fillet: { label: 'Fillet', ic: '◜' }, chamfer: { label: 'Chamfer', ic: '◺' },
 };
 const NUMKEYS = new Set(['offset', 'cx', 'cy', 'w', 'h', 'r', 'd', 'n', 'x1', 'y1', 'x2', 'y2', 'distance', 'angle', 'radius', 'thickness', 'count', 'spacing']);
@@ -37,6 +37,7 @@ function defaultFeature(type) {
   if (type === 'sketch') Object.assign(f, { plane: 'XY', offset: 0, entities: [] });
   if (type === 'extrude') Object.assign(f, { sketch: lastSketch?.id || '', distance: 10, dir: 'one', op: hasBody ? 'join' : 'new', target: '', bodyName: '' });
   if (type === 'revolve') Object.assign(f, { sketch: lastSketch?.id || '', axis: 'v', angle: 360, op: hasBody ? 'join' : 'new', target: '', bodyName: '' });
+  if (type === 'push') Object.assign(f, { body: '', faces: [], n: null, distance: 0 });
   if (type === 'fillet') Object.assign(f, { body: '', edges: [], radius: 1 });
   if (type === 'chamfer') Object.assign(f, { body: '', edges: [], distance: 0.5 });
   if (type === 'shell') Object.assign(f, { body: '', faces: [], thickness: 2 });
@@ -81,12 +82,39 @@ function resolveDoc() {
         for (const k of Object.keys(e)) if (NUMKEYS.has(k)) e[k] = evalExpr(e[k], sc);
         if (e.t === 'poly') e.pts = (e.ptsText || '').split(/[\n;]+/).map(l => l.trim()).filter(Boolean).map(l => l.split(',').map(x => evalExpr(x, sc)));
       }
-      if (g.type === 'sketch') { const e = solveInto(f, g, sc); if (e) throw new Error(e); }
+      if (g.type === 'sketch') { const e = solveInto(f, g, sc); if (e) throw new Error(e); g.entities = SK.joinLines(g.entities); }
+      if (g.type === 'revolve') resolveAxis(g);
+      for (const k of ['edges', 'faces']) if (g[k]) g[k] = f[k].map(r => ({ p: refP(r, sc) }));
     } catch (err) { exprErr[f.id] = err.message; g.suppressed = true; }
-    delete g.cons; for (const e of g.entities || []) { delete e.lk; delete e.id; }
+    delete g.cons; delete g.axl; for (const e of g.entities || []) { delete e.lk; delete e.id; }
     out.features.push(g);
   }
   return { rdoc: out, exprErr };
+}
+
+// A picked edge/face that sits on a face moved by a later-added push/pull travels with it (mv = ids of those push/pulls).
+function refP(r, sc) {
+  if (!r.mv?.length) return r.p; sc ||= paramScope().sc; let p = r.p;
+  for (const id of r.mv) { const q = doc.features.find(x => x.id === id); if (!q?.n || q.suppressed) continue; try { const d = evalExpr(q.distance, sc); p = p.map((x, i) => x + q.n[i] * d); } catch (e) { } }
+  return p;
+}
+// ---- revolve axis: the sketch's own u/v axis, or any straight sketch line ----
+function axisUV(f) { if (f.axis !== 'line') return f.axis === 'u' ? [[0, 0], [1, 0]] : [[0, 0], [0, 1]]; const a = f.axl; return a ? SK.geo(solveInfo.get(a.s)?.ents || [], { k: 'l', e: a.e, i: a.i }) : null; }
+function resolveAxis(g) {
+  const sk = doc.features.find(x => x.id === g.sketch); if (!sk) return;
+  const as = g.axis === 'line' ? doc.features.find(x => x.id === g.axl?.s) : sk, uv = as && axisUV(g);
+  if (!uv) throw new Error('The axis line is gone - pick an axis again');
+  const A = planeOf(as), S = planeOf(sk), L = Math.hypot(uv[1][0] - uv[0][0], uv[1][1] - uv[0][1]); if (L < 1e-6) throw new Error('The axis line has no length');
+  if (g.axis === 'line') { const a = P2W(A.pl, A.off, ...uv[0]), b = P2W(A.pl, A.off, ...uv[1]); g.axO = a; g.axD = a.map((x, i) => (b[i] - x) / L); }
+  if (A.pl !== S.pl || Math.abs(A.off - S.off) > 1e-6) return;
+  let lo = 0, hi = 0;
+  for (const e of SK.joinLines(solveInfo.get(sk.id)?.ents || [])) if (!e.open && e.op !== 'sub') for (const q of outline(e)) { const d = ((uv[1][0] - uv[0][0]) * (q[1] - uv[0][1]) - (uv[1][1] - uv[0][1]) * (q[0] - uv[0][0])) / L; lo = Math.min(lo, d); hi = Math.max(hi, d); }
+  if (lo < -1e-3 && hi > 1e-3) throw new Error('The shape crosses the revolve axis - move one of them, or pick another axis');
+}
+const looseLines = (skId) => SK.joinLines(solveInfo.get(skId)?.ents || []).filter(e => e.open);
+function autoAxis(f) {   // one straight line beside the shape is almost always meant as the axis
+  const L = looseLines(f.sketch).filter(e => e.pts.length === 2), c = L.filter(e => e.con), pick1 = c.length === 1 ? c[0] : L.length === 1 ? L[0] : null;
+  if (pick1) { f.axis = 'line'; f.axl = { s: f.sketch, e: pick1.id, i: 0 }; } else if (f.axis === 'line' && f.axl?.s !== f.sketch) { f.axis = 'v'; delete f.axl; }
 }
 
 // ---- sketch constraints: solve on the resolved copy, then store the solved plain numbers back in the document ----
@@ -129,18 +157,23 @@ function regen() {
   if (!kernelReady) return;
   const { rdoc, exprErr } = resolveDoc(); exprErrors = exprErr;
   lastReq = ++reqId; const t = performance.now(); regenT0 = t;
+  if (HD.watch) { HD.watch.sent = doc.features.find(x => x.id === HD.watch.id)?.[HD.watch.k]; HD.watch.req = lastReq; }
   const showSketches = []; const ef = editing();
   for (const s of doc.features) if (s.type === 'sketch' && !s.suppressed && s.entities.length && !doc.features.some(x => x.sketch === s.id)) showSketches.push(s.id);
-  if (ef && ef.type === 'sketch' && !showSketches.includes(ef.id)) showSketches.push(ef.id);
+  for (const id of ef ? [ef.type === 'sketch' ? ef.id : null, ef.sketch, ef.axis === 'line' ? ef.axl?.s : null] : []) if (id && !showSketches.includes(id) && doc.features.find(x => x.id === id)?.entities?.length) showSketches.push(id);
   worker.postMessage({ type: 'regen', req: lastReq, doc: rdoc, tol: 0.05, showSketches });
 }
 let regenT0 = 0;
+let doneReq = 0;
 function onRegen(m) {
+  doneReq = m.req;
   const st = new Map(); for (const s of m.status) st.set(s.id, s);
   lastResult = { bodies: m.bodies, status: st, sketches: m.sketches };
   $('#kstat').textContent = `rebuilt in ${Math.round(performance.now() - regenT0)} ms`;
   buildScene(); renderFeatures(); renderBodies(); updateStat(); refreshHighlights(); syncCtx();
-  const bad = [...st.values()].find(s => s.ok === false);
+  const W = HD.watch;   // fillet/chamfer drag: remember the last size that built, and return to it if the released one does not
+  if (W) { const q = st.get(W.id), wf = doc.features.find(x => x.id === W.id); if (!wf) HD.watch = null; else if (q?.ok) { W.good = W.sent; if (!HD.drag) HD.watch = null; } else if (!HD.drag && m.req === W.req) { HD.watch = null; if (W.good != null) { wf[W.k] = W.good; renderEdit(); regen(); toast(`Largest size that worked here: ${W.good} mm`); return; } } }
+  const bad = !HD.drag && [...st.values()].find(s => s.ok === false);
   if (bad && bad.error === 'Sketch is empty') hideToast(); else if (bad) { const f = doc.features.find(x => x.id === bad.id); showToast(`${f?.name || 'Feature'}: ${bad.error}`); } else hideToast();
   if (needFit) { needFit = false; fitView(); }
   refreshEditStatus();
@@ -206,11 +239,15 @@ function setView(name, fit = true) {
   const gs = Math.ceil(sz * 3 / 10) * 10; grid.scale.setScalar(Math.max(gs, 100) / 400); grid.position.z = bb.min.z;
 }
 const fitView = () => setView('iso');
+const flatOf = (sk) => sk.plane === 'XZ' ? (sk.flip ? 'back' : 'front') : sk.plane === 'YZ' ? (sk.flip ? 'left' : 'right') : sk.flip ? 'bottom' : 'top';
 function resize() { const r = cv.parentElement.getBoundingClientRect(); renderer.setSize(r.width, r.height, false); camera.aspect = r.width / Math.max(1, r.height); camera.updateProjectionMatrix(); }
 new ResizeObserver(resize).observe($('#view')); resize();
-(function loop() { requestAnimationFrame(loop); dl.position.copy(camera.position).add(new THREE.Vector3(60, -40, 120)); controls.update(); renderer.render(scene, camera); window.__cubeSync?.(); window.__planesTick?.(); window.__lblTick?.(); })();
-for (const b of document.querySelectorAll('#vbar [data-v]')) b.onclick = () => setView(b.dataset.v);
-$('#bEdges').onclick = (e) => { showEdges = !showEdges; e.target.classList.toggle('on', showEdges); bodyObjs.forEach(o => o.edges.visible = showEdges); };
+(function loop() { requestAnimationFrame(loop); dl.position.copy(camera.position).add(new THREE.Vector3(60, -40, 120)); controls.update(); renderer.render(scene, camera); window.__cubeSync?.(); window.__planesTick?.(); window.__lblTick?.(); window.__hdlTick?.(); })();
+for (const b of document.querySelectorAll('#vbar [data-v]')) b.onclick = () => { setView(b.dataset.v); $('#vmenu').hidden = true; };
+$('#bView').onclick = (e) => { e.stopPropagation(); $('#vmenu').hidden = !$('#vmenu').hidden; };
+addEventListener('pointerdown', e => { if (!e.target.closest('#vbar')) $('#vmenu').hidden = true; }, true);
+$('#bGrid').onclick = (e) => { grid.visible = !grid.visible; axes.visible = grid.visible && !draw; e.currentTarget.classList.toggle('on', grid.visible); };
+$('#bEdges').onclick = (e) => { showEdges = !showEdges; e.currentTarget.classList.toggle('on', showEdges); bodyObjs.forEach(o => o.edges.visible = showEdges); };
 
 // ---- picking ----
 const ray = new THREE.Raycaster(); let pick = null;   // {fid,key,kind}
@@ -233,11 +270,16 @@ cv.addEventListener('pointerdown', e => { if (/INPUT|TEXTAREA/.test(document.act
 cv.addEventListener('pointerup', e => {
   if (!down) return; const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y), dt = performance.now() - down.t; down = null;
   if (moved > 6 || dt > 500) return;
+  tapModel(e);
+});
+function tapModel(e) {
   if (!pick) { if (!draw && e.button !== 2 && e.button !== 1 && !planesGroup.visible) tapSelect(e); return; }
-  const r = pickAt(e), f = doc.features.find(x => x.id === pick.fid); if (!f) return;
+  const f = doc.features.find(x => x.id === pick.fid); if (!f) return;
+  if (pick.kind === 'axis') { pickAxis(e, f); return; }
+  const r = pickAt(e);
   if (pick.kind === 'edge' && r.edge && (!r.face || r.edge.d <= r.face.d + r.slack)) toggleRef(f, pick.key, r.edge.p, r.edge.body, 'edge');
   else if (pick.kind === 'face' && r.face) toggleRef(f, pick.key, r.face.p, r.face.body, 'face');
-});
+}
 
 // ---- Onshape-style navigation helpers ----
 const hitModel = (e) => { ray.setFromCamera(ndc(e), camera); return bodyObjs.some(o => o.grp.visible && ray.intersectObject(o.mesh).length); };
@@ -256,7 +298,7 @@ cv.addEventListener('pointerup', e => {
   if (!ok) return;
   if (now - lastUp < 400) { lastUp = 0; if (e.button === 1 || (!draw && !pick && !hitModel(e))) setView('fit'); } else lastUp = now;
 });
-$('#bOrbL').onclick = (e) => { const on = controls.mouseButtons.LEFT === -1; controls.mouseButtons.LEFT = on ? THREE.MOUSE.ROTATE : -1; e.target.classList.toggle('on', on); };
+$('#bOrbL').onclick = (e) => { const on = controls.mouseButtons.LEFT === -1; controls.mouseButtons.LEFT = on ? THREE.MOUSE.ROTATE : -1; e.currentTarget.classList.toggle('on', on); };
 // view cube (CSS 3D; tap a face to snap, drag to orbit)
 (function () {
   const cube = $('#vcube'), box = cube.firstElementChild, h = 30;
@@ -282,13 +324,39 @@ $('#bOrbL').onclick = (e) => { const on = controls.mouseButtons.LEFT === -1; con
   });
   cube.addEventListener('pointerup', () => { if (dn && !dn.moved && fk) setView(fk); dn = null; });
 })();
+function pickAxis(e, f) {
+  const cand = [f.axis === 'line' ? f.axl?.s : null, f.sketch].filter((x, i, a) => x && a.indexOf(x) === i); let best = null, bd = 18;
+  for (const id of cand) { const sk = doc.features.find(x => x.id === id), uv = sk && hitUV(e, sk); if (!uv) continue; const mp = mmPerPx(sk);
+    const seg = ([a, b]) => { const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((uv[0] - a[0]) * dx + (uv[1] - a[1]) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(uv[0] - a[0] - t * dx, uv[1] - a[1] - t * dy) / mp; };
+    const loose = new Set(looseLines(id).map(x => x.id));
+    for (const x of solveInfo.get(id)?.ents || []) SK.lines(x).forEach((l, i) => { const d = seg(l) - (loose.has(x.id) ? 5 : 0); if (d < bd) { bd = d; best = { axis: 'line', axl: { s: id, e: x.id, i } }; } });   // a drawn line wins over a shape side beside it
+    if (id === f.sketch) { const R = axisLen(); [['u', [[-R, 0], [R, 0]]], ['v', [[0, -R], [0, R]]]].forEach(([k, l]) => { const d = seg(l) + 4; if (d < bd) { bd = d; best = { axis: k }; } }); }
+  }
+  if (!best) { toast('Tap a straight sketch line, or the red or green axis'); return; }
+  snap(); delete f.axl; Object.assign(f, best); stopPick(); changed(); renderEdit(); refreshHighlights();
+}
+function edgeN(bn, p) {   // outward direction at an edge point: the sum of the normals of the faces meeting there
+  const o = bodyObjs.find(x => x.b.name === bn); if (!o) return null; const P = new THREE.Vector3(...p), A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3(), q = new THREE.Vector3(), t = new THREE.Triangle(), s = new THREE.Vector3(); const { V, T } = o.b;
+  for (const g of o.b.faceGroups) for (let i = g.start; i < g.start + g.count; i += 3) { t.set(A.fromArray(V, T[i] * 3), B.fromArray(V, T[i + 1] * 3), C.fromArray(V, T[i + 2] * 3)); if (t.closestPointToPoint(P, q).distanceTo(P) < 0.03) { s.add(t.getNormal(q)); break; } }
+  return s.length() > 0.2 ? s.normalize().toArray().map(x => +x.toFixed(4)) : null;
+}
+function setPushFace(f, body, p) {
+  const fi = faceInfo(body, p); if (!fi?.n) { toast('Push/pull needs a flat face'); return false; }
+  f.body = body; f.faces = [{ p: p.map(x => +x.toFixed(3)) }]; f.n = fi.n.map(x => Math.abs(x) < 1e-7 ? 0 : x); f.distance = 0;
+  const o = bodyObjs.find(x => x.b.name === body), g = o.b.faceGroups[elGroupAt(body, p, 'face')], N = new THREE.Vector3(...f.n), P0 = new THREE.Vector3(...p), A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3(), t = new THREE.Triangle(), Q = new THREE.Vector3(), z = new THREE.Vector3();
+  const on = (r) => { Q.set(...refP(r)); if (Math.abs(z.copy(Q).sub(P0).dot(N)) > 0.05) return false; for (let i = g.start; i < g.start + g.count; i += 3) { t.set(A.fromArray(o.b.V, o.b.T[i] * 3), B.fromArray(o.b.V, o.b.T[i + 1] * 3), C.fromArray(o.b.V, o.b.T[i + 2] * 3)); if (t.closestPointToPoint(Q, z).distanceTo(Q) < 8) return true; } return false; };
+  const at = doc.features.indexOf(f);
+  doc.features.forEach((x, i) => { for (const r of [...(x.edges || []), ...(x.faces || [])]) { if (r.mv) r.mv = r.mv.filter(m => m !== f.id); if (i > at && x.type !== 'sketch' && x.body === body && on(r)) (r.mv ||= []).push(f.id); } });
+  return true;
+}
 function toggleRef(f, key, p, body, kind) {
   snap('ref');
+  if (f.type === 'push') { if (setPushFace(f, body, p)) { stopPick(); changed(); renderEdit(); toast('Drag the arrow, or tap its value to type'); } return; }
   if (f.body && f.body !== body && f[key].length) { showToast('Pick on one body at a time'); return; }
   f.body = body;
   const gi = elGroupAt(body, p, kind);
-  const idx = f[key].findIndex(r => elGroupAt(body, r.p, kind) === gi && gi != null);
-  if (idx >= 0) f[key].splice(idx, 1); else f[key].push({ p: p.map(x => +x.toFixed(3)) });
+  const idx = f[key].findIndex(r => elGroupAt(body, refP(r), kind) === gi && gi != null);
+  if (idx >= 0) f[key].splice(idx, 1); else f[key].push({ p: p.map(x => +x.toFixed(3)), ...(kind === 'edge' ? { n: edgeN(body, p) } : {}) });
   changed(); renderEdit();
 }
 // nearest edge group / face group index to a world point
@@ -309,12 +377,13 @@ function refreshHighlights() {
   for (const c of [...hlGroup.children]) { hlGroup.remove(c); c.geometry?.dispose(); }
   for (const l of skGroup.children) l.material.color.set(sel?.kind === 'sketch' && l.userData.sk === sel.sk ? 0xff7a00 : l.userData.sk === editId ? 0x35d0ff : 0x4f86a0);
   const f = editing(), sets = [];
-  if (f?.edges) sets.push([f.body, f.edges, 'edge']); if (f?.faces) sets.push([f.body, f.faces, 'face']);
+  if (f?.type === 'revolve' && !draw) { const sk = doc.features.find(x => x.id === (f.axis === 'line' ? f.axl?.s : f.sketch)), uv = sk && axisUV(f); if (uv) { const { pl, off } = planeOf(sk), d = [uv[1][0] - uv[0][0], uv[1][1] - uv[0][1]], L = Math.hypot(...d) || 1, R = f.axis === 'line' ? L * 0.15 : axisLen(), E = f.axis === 'line' ? L + R : R; const l = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints([-R, E].map(t => new THREE.Vector3(...P2W(pl, off, uv[0][0] + d[0] / L * t, uv[0][1] + d[1] / L * t)))), new THREE.LineBasicMaterial({ color: 0xff7a00, depthTest: false })); l.renderOrder = 9; hlGroup.add(l); } }
+  if (f?.edges) sets.push([f.body, f.edges, 'edge']); if (f?.faces && f.type !== 'push') sets.push([f.body, f.faces, 'face']);
   if (sel?.refs) sets.push([sel.body, sel.refs, sel.kind]);
   for (const [bn, refs, kind] of sets) {
     const o = bn && bodyObjs.find(x => x.b.name === bn); if (!o) continue;
     for (const r of refs) {
-      const gi = elGroupAt(bn, r.p, kind); if (gi == null) continue;
+      const gi = elGroupAt(bn, refP(r), kind); if (gi == null) continue;
       if (kind === 'edge') {
         const g = o.b.edgeGroups[gi], lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(o.b.L.slice(g.start * 3, (g.start + g.count) * 3), 3));
         const l = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0xff7a00, depthTest: false })); l.renderOrder = 9; hlGroup.add(l);
@@ -355,22 +424,23 @@ function facePlane(s) {   // sketch placement on a picked face, when it is squar
   const v = +s.refs[0].p[a].toFixed(3), up = fi.n[a] > 0;
   return a === 2 ? { plane: 'XY', offset: v, out: up } : a === 1 ? { plane: 'XZ', offset: v ? -v : 0, out: !up } : { plane: 'YZ', offset: v, out: up };
 }
-function withSel(type, key) { const s = sel; sel = null; addFeature(type); const f = editing(); if (!f) return; f.body = s.body; if (key) f[key] = s.refs.slice(); openSheet(); changed(); renderEdit(); refreshHighlights(); syncCtx(); }
+function withSel(type, key) { const s = sel; sel = null; addFeature(type); const f = editing(); if (!f) return; f.body = s.body; if (key) f[key] = s.refs.map(r => key === 'edges' ? { ...r, n: edgeN(s.body, r.p) } : r); openSheet(); changed(); renderEdit(); refreshHighlights(); syncCtx(); }
 function sketchOnFace(pl) { sel = null; addFeature('sketch'); const f = editing(); Object.assign(f, { plane: pl.plane, offset: pl.offset }); if (!pl.out) f.flip = true; changed(); startDraw(f); }
 function modelActions() {
   if (sel.kind === 'sketch') { const id = sel.sk, go = (fn) => () => { sel = null; fn(); syncCtx(); }; return [doc.features.find(f => f.id === id)?.name || 'Sketch', [
     ['Edit sketch', 'sketch', go(() => { editId = id; renderAll(); setTab('edit'); startDraw(editing()); })], ['Extrude', 'extrude', go(() => { extrudeFrom(id); openSheet(); })],
-    ['Revolve', 'revolve', go(() => { addFeature('revolve'); editing().sketch = id; openSheet(); changed(); renderEdit(); })]]]; }
+    ['Revolve', 'revolve', go(() => { revolveFrom(id); })]]]; }
   const n = sel.refs.length;
   if (sel.kind === 'edge') return [`${n} edge${n > 1 ? 's' : ''} · ${+sel.refs.reduce((a, r) => a + edgeLen(sel.body, r.p), 0).toFixed(2)} mm`, [['Fillet', 'fillet', () => withSel('fillet', 'edges')], ['Chamfer', 'chamfer', () => withSel('chamfer', 'edges')]]];
   const pl = facePlane(sel), a = [];
+  if (n === 1 && faceInfo(sel.body, sel.refs[0].p)?.n) a.push(['Push/pull', 'push', () => handleValue()]);
   if (pl) a.push(['Sketch here', 'sketch', () => sketchOnFace(pl)]);
   a.push(['Shell', 'shell', () => withSel('shell', 'faces')]);
   if (n === 1) a.push(['Mirror', 'mirror', () => withSel('mirror')], ['Pattern', 'pattern', () => withSel('pattern')], ['Hide', null, () => { hiddenBodies.add(sel.body); sel = null; buildScene(); renderBodies(); refreshHighlights(); syncCtx(); toast('Body hidden. Turn it back on in Bodies.'); }]);
   return [`${n} face${n > 1 ? 's' : ''} · ${+sel.refs.reduce((x, r) => x + (faceInfo(sel.body, r.p)?.area || 0), 0).toFixed(1)} mm²`, a];
 }
 function syncCtx() {
-  const bar = $('#ctx'); let t = null, acts = [], off = null;
+  syncHandle(); const bar = $('#ctx'); let t = null, acts = [], off = null;
   if (draw) { if (draw.tool === 'select') [t, acts, off] = sketchActions(); }
   else if (sel?.refs) { sel.refs = sel.refs.filter(r => elGroupAt(sel.body, r.p, sel.kind) != null); if (!sel.refs.length) sel = null; }
   if (!draw && sel && !pick) { [t, acts] = modelActions(); off = clearSel; }
@@ -389,7 +459,7 @@ function updUndo() { $('#bUndo').disabled = !undoS.length; $('#bRedo').disabled 
 function restore(s) { doc = JSON.parse(s); if (editId && !doc.features.some(f => f.id === editId)) editId = null; $('#docname').value = doc.name;
   if (draw) { if (!doc.features.some(f => f.id === draw.fid)) exitDraw(true, true); else { Object.assign(draw, { sel: [], con: null, focus: null, pts: [], stage: 0 }); $('#dimbar').hidden = true; } }
   renderAll(); regenSoon(30); save(); if (draw) drawSync(); }
-$('#bUndo').onclick = () => { if (!undoS.length) return; redoS.push(JSON.stringify(doc)); restore(undoS.pop()); updUndo(); };
+$('#bUndo').onclick = () => { if (draw && isLine() && draw.pts.length) { const q = draw.pts.pop(); draw.refs = draw.refs.filter(r => r.p !== q); draw.cur = null; syncDrawBar(); drawPreview(); return; } if (!undoS.length) return; redoS.push(JSON.stringify(doc)); restore(undoS.pop()); updUndo(); };
 $('#bRedo').onclick = () => { if (!redoS.length) return; undoS.push(JSON.stringify(doc)); restore(redoS.pop()); updUndo(); };
 addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); (e.shiftKey ? $('#bRedo') : $('#bUndo')).click(); } });
 
@@ -408,13 +478,15 @@ let tab = 'feat';
 function setTab(t) { if (t !== 'edit') dlg = {}; tab = t; for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.t === t); for (const x of ['feat', 'edit', 'par', 'bod']) $('#tab-' + x).hidden = x !== t; if (t === 'edit') renderEdit(); }
 for (const b of document.querySelectorAll('#tabs button')) b.onclick = () => setTab(b.dataset.t);
 
-function addFeature(type) {
+function addFeature(type, quiet) {
   snap();
   const f = defaultFeature(type); let idx; justAdded = f.id;
   if (doc.rollback != null) { idx = doc.rollback; doc.features.splice(idx, 0, f); doc.rollback++; }
   else if (FINISH.has(type)) { doc.features.push(f); }
   else { const fi = doc.features.findIndex(x => FINISH.has(x.type)); idx = fi < 0 ? doc.features.length : fi; doc.features.splice(idx, 0, f); }
-  editId = f.id; pick = null; sel = null; renderAll(); setTab('edit'); if (type !== 'sketch') openSheet();
+  editId = f.id; pick = null; sel = null; renderAll(); setTab('edit'); if (type !== 'sketch' && !quiet) openSheet();
+  if (type === 'revolve') { autoAxis(f); renderEdit(); }
+  if (type === 'push' && !quiet) startPick(f, 'faces', 'face');
   if (FINISH.has(type) || type === 'shell') startPick(f, type === 'shell' ? 'faces' : 'edges', type === 'shell' ? 'face' : 'edge');
   changed();
 }
@@ -468,7 +540,7 @@ function refPicker(f, key, kind, noun) {
     h('button', { class: on ? 'on' : '', text: on ? `Picking ${noun}s…` : `Pick ${noun}s (${f[key].length})`, onclick: () => on ? stopPick() : startPick(f, key, kind) }),
     h('button', { text: 'Clear', onclick: () => { snap(); f[key] = []; changed(); renderEdit(); } }));
 }
-function startPick(f, key, kind) { sel = null; pick = { fid: f.id, key, kind }; $('#pickbar').hidden = false; $('#picktxt').textContent = `Tap ${kind}s on the model`; syncCtx(); if (tab === 'edit') renderEdit(); }
+function startPick(f, key, kind) { sel = null; pick = { fid: f.id, key, kind }; $('#pickbar').hidden = false; $('#picktxt').textContent = kind === 'axis' ? 'Tap a line to revolve around' : f.type === 'push' ? 'Tap a flat face' : `Tap ${kind}s on the model`; syncCtx(); if (tab === 'edit') renderEdit(); }
 function stopPick() { pick = null; $('#pickbar').hidden = true; if (tab === 'edit') renderEdit(); }
 $('#pickdone').onclick = stopPick;
 
@@ -495,12 +567,23 @@ function renderEdit() {
     }
     host.append(h('div', { class: 'muted', text: 'Sketch plane axes: XY → x,y · XZ → x right, y up(Z) · YZ → x=Y, y=Z. "Cut" shapes subtract from the shapes above them.' }));
   } else if (f.type === 'extrude' || f.type === 'revolve') {
-    add(field('Sketch', selIn(f, 'sketch', sketchOpts(f))));
+    add(field('Sketch', selIn(f, 'sketch', sketchOpts(f), () => { if (f.type === 'revolve') { autoAxis(f); changed(); rerender(); refreshHighlights(); } })));
     if (f.type === 'extrude') add(field('Distance', numIn(f, 'distance'), 'mm'), field('Direction', selIn(f, 'dir', [['one', 'One side'], ['reverse', 'Reverse'], ['symmetric', 'Symmetric']])));
-    else add(field('Axis', selIn(f, 'axis', [['v', 'Sketch vertical axis'], ['u', 'Sketch horizontal axis']])), field('Angle', numIn(f, 'angle'), 'degrees'));
+    else {
+      const cur = f.axis === 'line' ? `${f.axl?.e}:${f.axl?.i}` : f.axis, ents = solveInfo.get(f.sketch)?.ents || [], o = [['v', 'Sketch vertical axis (green)'], ['u', 'Sketch horizontal axis (red)']];
+      looseLines(f.sketch).forEach(e => SK.lines(e).forEach((_, i, all) => o.push([`${e.id}:${i}`, `Line ${ents.findIndex(x => x.id === e.id) + 1}${all.length > 1 ? ', part ' + (i + 1) : ''}`])));
+      if (f.axis === 'line' && !o.some(x => x[0] === cur)) o.push([cur, 'Picked shape side']);
+      const s = h('select', {}, ...o.map(([v, l]) => h('option', { value: v, text: l, selected: v === cur }))); s.onchange = () => { snap(); delete f.axl; if (s.value.includes(':')) { const [e, i] = s.value.split(':'); f.axis = 'line'; f.axl = { s: f.sketch, e, i: +i }; } else f.axis = s.value; changed(); refreshHighlights(); };
+      const on = pick?.fid === f.id && pick.kind === 'axis';
+      add(field('Axis', h('div', { class: 'two' }, s, h('button', { class: on ? 'on' : '', text: on ? 'Picking…' : 'Pick line', onclick: () => { if (on) { stopPick(); return; } startPick(f, 'axl', 'axis'); const sk = doc.features.find(x => x.id === f.sketch); if (sk) setView(flatOf(sk)); } }))));
+    }
+    if (f.type === 'revolve') add(field('Angle', numIn(f, 'angle'), 'degrees'));
     add(field('Operation', selIn(f, 'op', [['new', 'New body'], ['join', 'Join'], ['cut', 'Cut'], ['intersect', 'Intersect']], rerender)));
     if (f.op === 'new') add(field('Body name', txtIn(f, 'bodyName')));
     else add(field('Target', selIn(f, 'target', bodyOpts('Last body'))));
+  } else if (f.type === 'push') {
+    add(field('Distance', numIn(f, 'distance'), 'mm, + adds and − cuts'));
+    host.append(refPicker(f, 'faces', 'face', 'face'), h('div', { class: 'muted', style: 'margin-top:6px', text: f.n ? 'Drag the arrow on the model, or tap its value to type. Picking another face starts again from 0.' : 'Tap a flat face on the model.' }));
   } else if (f.type === 'fillet' || f.type === 'chamfer') {
     add(field(f.type === 'fillet' ? 'Radius' : 'Distance', numIn(f, f.type === 'fillet' ? 'radius' : 'distance'), 'mm'));
     host.append(refPicker(f, 'edges', 'edge', 'edge'), h('div', { class: 'muted', style: 'margin-top:6px', text: f.body ? 'Body: ' + f.body : 'Tap edges on the model. They are remembered by position; if the shape moves a lot, re-pick.' }));
@@ -520,7 +603,7 @@ function renderEdit() {
     h('button', { text: '↓', disabled: i === doc.features.length - 1, onclick: () => { snap(); doc.features.splice(i, 1); doc.features.splice(i + 1, 0, f); changed(true); } }),
     h('button', { text: 'Duplicate', onclick: () => { snap(); const c = clone(f); c.id = rid('f'); c.name += ' copy'; doc.features.splice(i + 1, 0, c); editId = c.id; changed(true); renderEdit(); } }),
     h('button', { class: 'danger', text: 'Delete', onclick: () => { snap(); doc.features.splice(i, 1); editId = null; stopPick(); changed(true); setTab('feat'); } })));
-  refreshEditStatus();
+  refreshEditStatus(); syncHandle();
 }
 function refreshEditStatus() { const f = editing(), e = $('#editErr'); if (!f || !e) return; const st = statusMap().get(f.id); e.textContent = exprErrors[f.id] || (st && st.ok === false ? st.error : ''); }
 function newEntity(t, op = 'add') {
@@ -533,11 +616,11 @@ function newEntity(t, op = 'add') {
 }
 const ENT = { rect: ['Rectangle', [['cx', 'Center x'], ['cy', 'Center y'], ['w', 'Width'], ['h', 'Height'], ['r', 'Corner R']]], circle: ['Circle', [['cx', 'Center x'], ['cy', 'Center y'], ['d', 'Diameter']]], polygon: ['Polygon', [['cx', 'Center x'], ['cy', 'Center y'], ['d', 'Circum Ø'], ['n', 'Sides']]], slot: ['Slot', [['x1', 'Start x'], ['y1', 'Start y'], ['x2', 'End x'], ['y2', 'End y'], ['w', 'Width']]], poly: ['Polyline', []] };
 function entityCard(f, e, i) {
-  const [title, keys] = ENT[e.t]; const g = h('div', { class: 'f' });
+  const keys = ENT[e.t][1], title = e.open ? (e.con ? 'Construction line' : 'Line') : ENT[e.t][0]; const g = h('div', { class: 'f' });
   for (const [k, l] of keys) g.append(...field(l, numIn(e, k, (SK.SIZE[e.t] || []).includes(k) ? () => lock(e, k) : null)));   // a typed size is a driving size
-  if (e.t === 'poly') { const ta = h('textarea', { spellcheck: 'false' }); ta.value = e.ptsText; ta.oninput = () => { snap('pts'); e.ptsText = ta.value; changed(); }; g.append(...field('Points', ta, 'x,y per line (closed automatically)')); }
+  if (e.t === 'poly') { const ta = h('textarea', { spellcheck: 'false' }); ta.value = e.ptsText; ta.oninput = () => { snap('pts'); e.ptsText = ta.value; changed(); }; g.append(...field('Points', ta, e.open ? 'x,y per line' : 'x,y per line (closed automatically)')); }
   return h('div', { class: 'card' }, h('div', { class: 'top' }, h('b', { text: `${i + 1}. ${title}` }),
-    h('select', { style: 'width:auto', onchange: (ev) => { snap(); e.op = ev.target.value; changed(); } }, h('option', { value: 'add', text: 'Add', selected: e.op !== 'sub' }), h('option', { value: 'sub', text: 'Cut', selected: e.op === 'sub' })),
+    e.open ? null : h('select', { style: 'width:auto', onchange: (ev) => { snap(); e.op = ev.target.value; changed(); } }, h('option', { value: 'add', text: 'Add', selected: e.op !== 'sub' }), h('option', { value: 'sub', text: 'Cut', selected: e.op === 'sub' })),
     h('button', { class: 'danger', text: '✕', onclick: () => { snap(); f.entities.splice(i, 1); changed(); renderEdit(); } })), g);
 }
 
@@ -574,7 +657,7 @@ function updateStat() {
     h('span', {}, 'Mass ', h('b', { text: (vol / 1000 * DENS[doc.material]).toFixed(1) + ' g' }), ' ' + doc.material), bs.length ? h('span', {}, 'Size ', h('b', { text: `${sz.x.toFixed(1)} × ${sz.y.toFixed(1)} × ${sz.z.toFixed(1)} mm` })) : null,
     h('span', {}, 'Features ', h('b', { text: doc.features.length }))].filter(Boolean));
 }
-function renderAll() { renderFeatures(); if (tab === 'edit') renderEdit(); if (tab === 'par') renderParams(); renderBodies(); updUndo(); }
+function renderAll() { renderFeatures(); if (tab === 'edit') renderEdit(); if (tab === 'par') renderParams(); renderBodies(); updUndo(); syncHandle(); }
 for (const b of document.querySelectorAll('#tabs button')) { const o = b.onclick; b.onclick = () => { o(); if (b.dataset.t === 'par') renderParams(); }; }
 
 // ============================== file ops ==============================
@@ -638,10 +721,12 @@ const r3 = (x) => Math.round(x * 1000) / 1000;
 function shapeLoops(d) {   // preview polylines in sketch (u,v) coords
   const p = d.pts, c = d.cur; if (!c) return [];
   const circ = (cx, cy, r) => Array.from({ length: 49 }, (_, i) => [cx + r * Math.cos(i / 48 * 2 * Math.PI), cy + r * Math.sin(i / 48 * 2 * Math.PI)]);
-  if (d.tool === 'poly') return p.length ? [[...p, c]] : [];
+  if (isLine(d)) return p.length ? [[...p, c]] : d.lineA && d.moved ? [[d.lineA.p, c]] : [];
   if (!p.length) return [];
   const a = p[0];
   if (d.tool === 'rect') return [[a, [c[0], a[1]], c, [a[0], c[1]], a]];
+  if (d.tool === 'crect') { const x = Math.abs(c[0] - a[0]), y = Math.abs(c[1] - a[1]); return [[[a[0] - x, a[1] - y], [a[0] + x, a[1] - y], [a[0] + x, a[1] + y], [a[0] - x, a[1] + y], [a[0] - x, a[1] - y]]]; }
+  if (d.tool === 'polygon') return [outline({ t: 'polygon', cx: a[0], cy: a[1], d: 2 * Math.hypot(c[0] - a[0], c[1] - a[1]), n: 6 })];
   if (d.tool === 'circle') return [circ(a[0], a[1], Math.hypot(c[0] - a[0], c[1] - a[1]))];
   if (d.tool === 'slot') { const r = d.slotW / 2; return [[a, c], circ(a[0], a[1], r), circ(c[0], c[1], r)]; }
   return [];
@@ -649,9 +734,11 @@ function shapeLoops(d) {   // preview polylines in sketch (u,v) coords
 function readout(d) {
   const p = d.pts, c = d.cur; if (!c) return '';
   const a = p[0], f = (x) => +x.toFixed(2);
+  if (isLine(d)) { const l = p.at(-1) || (d.moved && d.lineA?.p); if (l) return `L ${f(Math.hypot(c[0] - l[0], c[1] - l[1]))}${p.length > 1 ? ' · tap the last point to end' : p.length ? ' · tap the end point' : ''}`; }
+  if (a && d.tool === 'crect') return `W ${f(2 * Math.abs(c[0] - a[0]))} × H ${f(2 * Math.abs(c[1] - a[1]))}`;
   if (!a) return `x ${f(c[0])}  y ${f(c[1])}`;
   if (d.tool === 'rect') return `W ${f(Math.abs(c[0] - a[0]))} × H ${f(Math.abs(c[1] - a[1]))}`;
-  if (d.tool === 'circle') return `Ø ${f(2 * Math.hypot(c[0] - a[0], c[1] - a[1]))}`;
+  if (d.tool === 'circle' || d.tool === 'polygon') return `Ø ${f(2 * Math.hypot(c[0] - a[0], c[1] - a[1]))}`;
   if (d.tool === 'slot') return `L ${f(Math.hypot(c[0] - a[0], c[1] - a[1]))}`;
   const l = p[p.length - 1]; return `pt ${p.length + 1} · seg ${f(Math.hypot(c[0] - l[0], c[1] - l[1]))}`;
 }
@@ -673,48 +760,74 @@ function startDraw(f) {
   draw = { fid: f.id, tool: f.entities.length ? 'select' : 'rect', op: 'add', sel: [], con: null, focus: null, refs: [], pts: [], cur: null, stage: 0, slotW: 6, ptrs: new Set(), sp: [], saved: { l: controls.mouseButtons.LEFT, t: { ...controls.touches }, ph: document.documentElement.style.getPropertyValue('--ph') } };
   draw.sp = snapPts(f);
   controls.mouseButtons.LEFT = -1; controls.touches = { ONE: -1, TWO: THREE.TOUCH.DOLLY_PAN };
-  document.body.classList.add('drawing'); lockUI(true); if (isPhone()) setSheet(false);
+  axes.visible = false; document.body.classList.add('drawing'); lockUI(true); if (isPhone()) setSheet(false);
   $('#drawbar').hidden = false; syncDrawBar();
-  setView(f.plane === 'XZ' ? (f.flip ? 'back' : 'front') : f.plane === 'YZ' ? (f.flip ? 'left' : 'right') : f.flip ? 'bottom' : 'top');
+  setView(flatOf(f));
   if (tab !== 'edit') setTab('edit'); else renderEdit();
   buildScene(); refreshHighlights(); drawSync();
 }
 function exitDraw(quiet, keep) {
   if (!draw) return; const s = draw.saved; draw = null;
   controls.mouseButtons.LEFT = s.l; controls.touches = s.t; if (isPhone()) setPh(parseFloat(s.ph) || innerHeight * 0.44);
-  $('#drawbar').hidden = true; $('#dimbar').hidden = true; document.body.classList.remove('drawing'); lockUI(false); $('#labels').replaceChildren(); lbls = []; drawPreview(); buildScene(); refreshHighlights(); syncCtx();
+  $('#drawbar').hidden = true; $('#tgrid').hidden = true; $('#dimbar').hidden = true; axes.visible = grid.visible; document.body.classList.remove('drawing'); lockUI(false); $('#labels').replaceChildren(); lbls = []; drawPreview(); buildScene(); refreshHighlights(); syncCtx();
   if (!quiet && tab === 'edit') renderEdit();
 }
 function syncDrawBar() {
   for (const b of document.querySelectorAll('#drawbar [data-tool]')) b.classList.toggle('on', b.dataset.tool === draw.tool);
-  $('#dOp').textContent = draw.op === 'add' ? 'Add' : 'Cut'; $('#dClose').hidden = draw.tool !== 'poly'; $('#dOp').hidden = draw.tool === 'select';
+  $('#dOp').textContent = draw.op === 'add' ? 'Add' : 'Cut'; $('#dClose').hidden = !(draw.tool === 'poly' && draw.pts.length > 2); $('#dEnd').hidden = !(isLine() && draw.pts.length > 1); $('#dOp').hidden = draw.tool === 'select' || draw.tool === 'cline';
+  const extra = !document.querySelector(`#drawbar [data-tool="${draw.tool}"]`); $('#dTools').classList.toggle('on', extra); $('#dTools').lastChild.textContent = extra ? ' ' + TOOLS[draw.tool][0] : ' Tools';
 }
-for (const b of document.querySelectorAll('#drawbar [data-tool]')) b.onclick = () => { if (!draw) return; draw.tool = b.dataset.tool; Object.assign(draw, { pts: [], refs: [], stage: 0, cur: null, sel: [], con: null }); $('#dimbar').hidden = true; syncDrawBar(); drawSync(); };
+const isLine = (d = draw) => d?.tool === 'poly' || d?.tool === 'cline';
+const TOOLS = { select: ['Select', 'select move drag constrain dimension'], poly: ['Line', 'line polyline segment axis'], cline: ['Construction', 'construction centre center line axis reference'], rect: ['Rectangle', 'rectangle corner box square'], crect: ['Centre rect', 'centre center rectangle box square'], circle: ['Circle', 'circle hole round'], polygon: ['Polygon', 'polygon hexagon hex nut triangle'], slot: ['Slot', 'slot obround oblong'] };
+function setTool(t) { if (!draw) return; endLine(); draw.tool = t; Object.assign(draw, { pts: [], refs: [], stage: 0, cur: null, lineA: null, sel: [], con: null }); $('#dimbar').hidden = true; $('#tgrid').hidden = true; syncDrawBar(); drawSync(); }
+function openTools() {
+  const g = $('#tgrid'); if (!g.hidden) { g.hidden = true; return; }
+  const q = h('input', { type: 'search', placeholder: 'Search tools', 'aria-label': 'Search sketch tools', autocomplete: 'off' }), box = h('div', { class: 'tg' });
+  const fill = () => { const w = q.value.trim().toLowerCase(), L = Object.entries(TOOLS).filter(([, [n, k]]) => !w || (n.toLowerCase() + ' ' + k).includes(w)); box.replaceChildren(...L.map(([k, [n]]) => h('button', { class: draw?.tool === k ? 'on' : '', onclick: () => setTool(k) }, ico(k), h('span', { text: n })))); if (!L.length) box.append(h('div', { class: 'muted', text: 'No tool matches' })); };
+  q.oninput = fill; q.onkeydown = (e) => { if (e.key === 'Enter') box.querySelector('button')?.click(); if (e.key === 'Escape') g.hidden = true; e.stopPropagation(); }; fill(); g.replaceChildren(q, box); g.hidden = false; if (!coarse()) q.focus();
+}
+$('#dTools').onclick = openTools; $('#dEnd').onclick = () => endLine();
+for (const b of document.querySelectorAll('#drawbar [data-tool]')) b.onclick = () => setTool(b.dataset.tool);
 $('#dOp').onclick = () => { if (draw) { draw.op = draw.op === 'add' ? 'sub' : 'add'; syncDrawBar(); } };
 function dropIfEmpty(fid) {
   const f = doc.features.find(x => x.id === fid);
   if (f && f.type === 'sketch' && !f.entities.length && !doc.features.some(x => x.sketch === f.id)) { snap(); doc.features.splice(doc.features.indexOf(f), 1); if (editId === f.id) editId = null; renderAll(); changed(); }
 }
-function doneDraw() { const id = draw?.fid; exitDraw(); if (id) dropIfEmpty(id); }
+function doneDraw() { endLine(); const id = draw?.fid; exitDraw(); if (id) dropIfEmpty(id); }
 function extrudeFrom(skId) {
-  const f = doc.features.find(x => x.id === skId); if (!f || !f.entities.length) { toast('Draw a shape first'); return; }
+  endLine(); const f = doc.features.find(x => x.id === skId); if (!f || !f.entities.length) { toast('Draw a shape first'); return; }
+  if (!closedIn(f)) { toast('No closed shape yet. Lines must meet end to end.'); return; }
   if (draw) exitDraw(true, true);
   addFeature('extrude'); const ef = editing(); if (!ef) return; ef.sketch = skId; if (f.flip) ef.dir = 'reverse'; setTab('edit'); changed(true); setView('iso'); toast('Extrude created — set the distance below');
 }
+const closedIn = (f) => { resolveDoc(); return SK.joinLines(solveInfo.get(f.id)?.ents || []).some(e => !e.open); };
+function revolveFrom(skId, axl) {
+  endLine(); const f = doc.features.find(x => x.id === skId); if (!f) return;
+  if (!closedIn(f)) { toast('Draw a closed shape to revolve first'); return; }
+  if (draw) exitDraw(true, true);
+  addFeature('revolve'); const r = editing(); r.sketch = skId; delete r.axl; r.axis = 'v'; if (axl) Object.assign(r, axl); else autoAxis(r); openSheet(); changed(true); renderEdit(); refreshHighlights(); setView('iso');
+}
+$('#dRev').onclick = () => draw && revolveFrom(draw.fid);
 $('#dDone').onclick = () => doneDraw();
 $('#dExt').onclick = () => draw && extrudeFrom(draw.fid);
 $('#dClose').onclick = () => finishPoly();
-addEventListener('keydown', e => { if (!draw || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return; if (e.key === 'Escape') { if (draw.pts.length) { draw.pts = []; draw.refs = []; draw.stage = 0; drawPreview(); } else if (draw.sel.length || draw.con) { draw.sel = []; draw.con = null; drawSync(); } else doneDraw(); } if ((e.key === 'Delete' || e.key === 'Backspace') && draw.tool === 'select' && (draw.sel.length || draw.con)) { e.preventDefault(); draw.con ? dropCon(draw.con) : deleteShapes(); } if (e.key === 'Enter') finishPoly(); });
+addEventListener('keydown', e => { if (!draw || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return; if (e.key === 'Escape') { if (isLine() && draw.pts.length > 1) endLine(); else if (draw.pts.length) { draw.pts = []; draw.refs = []; draw.stage = 0; drawPreview(); } else if (draw.sel.length || draw.con) { draw.sel = []; draw.con = null; drawSync(); } else doneDraw(); } if ((e.key === 'Delete' || e.key === 'Backspace') && draw.tool === 'select' && (draw.sel.length || draw.con)) { e.preventDefault(); draw.con ? dropCon(draw.con) : deleteShapes(); } if (e.key === 'Enter') endLine(); });
 function commit(ent) {
   const f = doc.features.find(x => x.id === draw.fid); if (!f) return;
   snap(); ent.op = draw.op; ent.id = rid('e'); f.entities.push(ent); autoConstrain(f, ent, draw.refs);
-  Object.assign(draw, { pts: [], refs: [], stage: 0, cur: null, focus: ent.id }); changed(); drawSync();
+  Object.assign(draw, { pts: [], refs: [], stage: 0, cur: null, lineA: null, focus: ent.id }); changed(); syncDrawBar(); drawSync();
   if (tab === 'edit') renderEdit();
+}
+function endLine() {   // keep what was drawn as an open line; a single tap leaves nothing
+  if (!draw || !isLine()) return; const P = draw.pts; if (P.length < 2) { draw.pts = []; draw.refs = []; draw.lineA = null; return; }
+  commit({ t: 'poly', open: true, ...(draw.tool === 'cline' ? { con: true } : {}), ptsText: P.map(q => `${r3(q[0])},${r3(q[1])}`).join('\n') });
 }
 function finishPoly() { if (!draw || draw.tool !== 'poly' || draw.pts.length < 3) return; commit({ t: 'poly', ptsText: draw.pts.map(q => `${r3(q[0])},${r3(q[1])}`).join('\n') }); }
 function finishShape(c) {
   const a = draw.pts[0], d = Math.hypot(c[0] - a[0], c[1] - a[1]);
   if (draw.tool === 'rect') { const w = Math.abs(c[0] - a[0]), h = Math.abs(c[1] - a[1]); if (w < 0.01 || h < 0.01) return false; commit({ t: 'rect', cx: r3((a[0] + c[0]) / 2), cy: r3((a[1] + c[1]) / 2), w: r3(w), h: r3(h), r: 0 }); }
+  else if (draw.tool === 'crect') { const w = 2 * Math.abs(c[0] - a[0]), h = 2 * Math.abs(c[1] - a[1]); if (w < 0.01 || h < 0.01) return false; commit({ t: 'rect', cx: r3(a[0]), cy: r3(a[1]), w: r3(w), h: r3(h), r: 0 }); }
+  else if (draw.tool === 'polygon') { if (d < 0.01) return false; commit({ t: 'polygon', cx: r3(a[0]), cy: r3(a[1]), d: r3(2 * d), n: 6 }); }
   else if (draw.tool === 'circle') { if (d < 0.01) return false; commit({ t: 'circle', cx: r3(a[0]), cy: r3(a[1]), d: r3(2 * d) }); }
   else if (draw.tool === 'slot') { if (d < 0.01) return false; commit({ t: 'slot', x1: r3(a[0]), y1: r3(a[1]), x2: r3(c[0]), y2: r3(c[1]), w: r3(Math.min(draw.slotW, d)) }); }
   return true;
@@ -760,18 +873,21 @@ function sketchActions() {
   if (!draw.sel.length) return [skF()?.entities.length ? 'Tap points, lines or circles. Drag to move.' : 'Nothing drawn yet', [], null];
   const ents = solveInfo.get(draw.fid)?.ents || [], a = [];
   for (const o of SK.options(ents, draw.sel)) a.push([o.label, null, () => o.size ? editSize(...o.size) : applyCons(o.cons, o.dim), o.size || o.dim ? 'dm' : '']);
-  const es = selEnts();
-  if (es.length === 1) a.push([es[0].op === 'sub' ? 'Make add' : 'Make cut', null, () => { snap(); es[0].op = es[0].op === 'sub' ? 'add' : 'sub'; changed(); if (tab === 'edit') renderEdit(); drawSync(); }]);
+  const es = selEnts(), one1 = draw.sel.length === 1 && draw.sel[0];
+  if (one1?.k === 'l' && closedIn(skF())) { const r = one1; a.unshift(['Revolve around', 'revolve', () => revolveFrom(draw.fid, r.e === 'O' ? { axis: r.i ? 'v' : 'u' } : { axis: 'line', axl: { s: draw.fid, e: r.e, i: r.i } })]); }
+  if (es.length === 1 && es[0].t === 'polygon') a.push(['Sides', null, () => openVal('Sides', '', es[0].n, v => { if (typeof v === 'number' && (v < 3 || v > 60 || v % 1)) { toast('Use a whole number from 3 to 60'); return false; } snap(); skF().entities.find(x => x.id === es[0].id).n = v; return true; }), 'dm']);
+  if (es.length === 1 && es[0].open) a.push([es[0].con ? 'Make solid line' : 'Construction', null, () => { snap(); if (es[0].con) delete es[0].con; else es[0].con = true; changed(); if (tab === 'edit') renderEdit(); drawSync(); }]);
+  else if (es.length === 1) a.push([es[0].op === 'sub' ? 'Make add' : 'Make cut', null, () => { snap(); es[0].op = es[0].op === 'sub' ? 'add' : 'sub'; changed(); if (tab === 'edit') renderEdit(); drawSync(); }]);
   if (es.length) a.push([es.length > 1 ? 'Delete shapes' : 'Delete', null, deleteShapes, 'danger']);
   const n = draw.sel.length, nm = { p: 'point', l: 'line', c: 'circle' }, one = draw.sel.every(r => r.k === draw.sel[0].k);
   return [`${n} ${one ? nm[draw.sel[0].k] + (n > 1 ? 's' : '') : 'selected'}`, a, off];
 }
 // ---- value entry ----
-function openVal(name, unit, val, apply, free) {
+function openVal(name, unit, val, apply, free, any) {
   const bar = $('#dimbar'); bar.hidden = false; const i = h('input', { class: 'num', value: typeof val === 'number' ? +val.toFixed(3) : val, inputmode: coarse() ? 'none' : 'text', autocomplete: 'off', 'aria-label': name }); if (unit === '°') i.dataset.k = 'angle';
   const go = () => {
     const t = i.value.trim(); let v; try { v = evalExpr(t, paramScope().sc); } catch (e) { toast(e.message); return; }
-    if (!(v > 0) && !(v === 0 && free)) { toast('Enter a value above zero'); return; }
+    if (!any && !(v > 0) && !(v === 0 && free)) { toast('Enter a value above zero'); return; }
     if (apply(SK.isNum(t) ? parseFloat(t) : t)) { hideToast(); bar.hidden = true; changed(); if (tab === 'edit') renderEdit(); drawSync(); }
   };
   i.onchange = go; i.onkeydown = (e) => { if (e.key === 'Escape') { bar.hidden = true; e.stopPropagation(); } };
@@ -832,7 +948,7 @@ function outline(e) {
   if (e.t === 'slot') { const a = Math.atan2(e.y2 - e.y1, e.x2 - e.x1), q = Math.PI / 2, L = [...arc(e.x2, e.y2, e.w / 2, a - q, a + q, 20), ...arc(e.x1, e.y1, e.w / 2, a + q, a + 3 * q, 20)]; return [...L, L[0]]; }
   const p = e.t === 'rect' ? SK.points(e).slice(0, 4) : e.pts;
   if (e.t === 'rect' && e.r > 0) { const r = Math.min(e.r, e.w / 2, e.h / 2), x = e.w / 2 - r, y = e.h / 2 - r, q = Math.PI / 2, L = [...arc(e.cx + x, e.cy + y, r, 0, q, 8), ...arc(e.cx - x, e.cy + y, r, q, 2 * q, 8), ...arc(e.cx - x, e.cy - y, r, 2 * q, 3 * q, 8), ...arc(e.cx + x, e.cy - y, r, 3 * q, 4 * q, 8)]; return [...L, L[0]]; }
-  return [...p, p[0]];
+  return e.open ? p : [...p, p[0]];
 }
 function drawOverlay(f, pl, off) {
   const inf = solveInfo.get(f.id), W = (q) => new THREE.Vector3(...P2W(pl, off, q[0], q[1]));
@@ -841,7 +957,7 @@ function drawOverlay(f, pl, off) {
   const pairs = (L) => L.slice(1).flatMap((q, i) => [L[i], q]);
   const R = axisLen(); ln([[-R, 0], [R, 0]], 0xe5534b, 5, 0.45); ln([[0, -R], [0, R]], 0x3fb27f, 5, 0.45);
   if (!inf) return; const add = [], cut = [], pt = [];
-  for (const e of inf.ents) { (e.op === 'sub' ? cut : add).push(...pairs(outline(e))); pt.push(...SK.points(e).slice(0, SK.nPick(e))); if (e.t === 'slot') ln([[e.x1, e.y1], [e.x2, e.y2]], 0x4f86a0, 6, 0.7); }
+  for (const e of inf.ents) { const o = pairs(outline(e)); if (e.con) { const ds = []; for (let i = 0; i < o.length; i += 2) { const [a, b] = [o[i], o[i + 1]], n = Math.max(3, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / (draw.mp || mmPerPx(f)) / 12) | 1); for (let k = 0; k < n; k += 2) ds.push(...[k, k + 1].map(t => [a[0] + (b[0] - a[0]) * t / n, a[1] + (b[1] - a[1]) * t / n])); } ln(ds, 0xb9a7e0); } else (e.op === 'sub' && !e.open ? cut : add).push(...o); pt.push(...SK.points(e).slice(0, SK.nPick(e))); if (e.t === 'slot') ln([[e.x1, e.y1], [e.x2, e.y2]], 0x4f86a0, 6, 0.7); }
   ln(add, inf.ok && !inf.dof ? 0xe6e8eb : 0x35d0ff); ln(cut, 0xff8d86);
   if (draw.tool === 'select') dots([[0, 0], ...pt], 0x8fc0f0, 4, 8);
   const hot = draw.con ? draw.con.a : draw.sel, hp = [], hl = [];
@@ -901,7 +1017,7 @@ window.__lblTick = () => {
 };
 cv.addEventListener('pointerdown', e => {
   if (!draw) return; draw.ptrs.add(e.pointerId);
-  if (draw.ptrs.size > 1) { draw.lbl = null; if (draw.stage === 1) { draw.stage = 0; draw.pts = []; draw.refs = []; drawPreview(); } endDrag(true); draw.multi = true; return; }
+  if (draw.ptrs.size > 1) { draw.lbl = null; if (draw.stage === 1) { draw.stage = 0; draw.pts = []; draw.refs = []; drawPreview(); } draw.lineA = null; endDrag(true); draw.multi = true; return; }
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   draw.multi = false; $('#dimbar').hidden = true;
   const f = doc.features.find(x => x.id === draw.fid), uv = hitUV(e, f); if (!uv) return;
@@ -910,7 +1026,7 @@ cv.addEventListener('pointerdown', e => {
   if (draw.tool === 'select') { selDown(e, f, uv); return; }
   const s = snapAt(uv, f); draw.cur = s.p; draw.snapK = s.k; draw.px = { x: e.clientX, y: e.clientY };
   draw.press = true; draw.moved = false;
-  if (draw.tool === 'poly') { /* point is added on release */ } else if (draw.stage === 0) { draw.pts = [s.p]; draw.refs = s.ref ? [{ p: s.p, ref: s.ref }] : []; draw.stage = 1; draw.first = true; }
+  if (isLine()) { draw.lineA = draw.pts.length ? null : { p: s.p, ref: s.ref }; } else if (draw.stage === 0) { draw.pts = [s.p]; draw.refs = s.ref ? [{ p: s.p, ref: s.ref }] : []; draw.stage = 1; draw.first = true; }
   drawPreview();
 });
 cv.addEventListener('pointermove', e => {
@@ -929,20 +1045,90 @@ const endPtr = (e) => {
   if (draw.tool === 'select') { selUp(); return; }
   const f = doc.features.find(x => x.id === draw.fid), uv = hitUV(e, f); if (!uv) return;
   const s = snapAt(uv, f); draw.cur = s.p; draw.snapK = s.k;
-  const closes = draw.tool === 'poly' && draw.pts.length >= 3 && Math.hypot(s.p[0] - draw.pts[0][0], s.p[1] - draw.pts[0][1]) < 14 * draw.mp;
-  if (s.ref && !closes && !(draw.tool === 'poly' && draw.moved) && !(draw.first && !draw.moved)) draw.refs.push({ p: s.p, ref: s.ref });
-  if (draw.tool === 'poly') {
-    if (!draw.moved) {
-      const a = draw.pts[0], near = a && draw.pts.length >= 3 && Math.hypot(s.p[0] - a[0], s.p[1] - a[1]) < 14 * draw.mp;
-      if (near) finishPoly(); else draw.pts.push(s.p);
-    }
+  if (isLine()) {   // drag = one finished line; tap, tap, tap = a chain ended on its last point, its first point, End, or Done
+    const P = draw.pts, A = draw.lineA, near = (q) => q && Math.hypot(uv[0] - q[0], uv[1] - q[1]) < 14 * draw.mp, put = (q, ref) => { P.push(q); if (ref) draw.refs.push({ p: q, ref }); }; draw.lineA = null;
+    if (!P.length && draw.moved && A) { if (Math.hypot(s.p[0] - A.p[0], s.p[1] - A.p[1]) > 0.01) { put(A.p, A.ref); put(s.p, s.ref); endLine(); return; } }
+    else if (P.length > 2 && draw.tool === 'poly' && near(P[0])) { finishPoly(); return; }
+    else if (P.length && near(P.at(-1))) { if (P.length > 1) { endLine(); return; } }
+    else put(s.p, s.ref);
+    syncDrawBar();
   } else if (draw.stage === 1) {
+    if (s.ref && !(draw.first && !draw.moved)) draw.refs.push({ p: s.p, ref: s.ref });
     if (draw.first && !draw.moved) draw.first = false;          // tap-tap: first corner placed, wait for second tap
     else if (finishShape(s.p) === false) { draw.pts = []; draw.refs = []; draw.stage = 0; }
   }
   drawPreview();
 };
 cv.addEventListener('pointerup', endPtr); cv.addEventListener('pointercancel', e => { if (draw) { draw.ptrs.delete(e.pointerId); draw.press = false; draw.lbl = null; endDrag(true); } });
+
+// ============================== drag handles (push/pull, extrude, fillet, chamfer) ==============================
+const HD = { s: null, g: new THREE.Group(), drag: null, scr: null, prism: null };   // s: {p, n, v, k, min, kind}
+{ const m = () => new THREE.MeshBasicMaterial({ color: 0xff7a00, depthTest: false }), sh = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.7, 12).translate(0, 0.35, 0), m()), co = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.32, 20).translate(0, 0.84, 0), m()); sh.renderOrder = co.renderOrder = 12; HD.g.add(sh, co); HD.g.visible = false; scene.add(HD.g); }
+const hval = $('#hval');
+function syncHandle() {
+  if (HD.drag) return; let s = null; const f = editing(), num = (k) => { try { return evalExpr(f[k], paramScope().sc); } catch (e) { return null; } };
+  if (!draw && !pick && sel?.kind === 'face' && sel.refs.length === 1) { const fi = faceInfo(sel.body, sel.refs[0].p); if (fi?.n) s = { kind: 'new', p: sel.refs[0].p, n: fi.n, v: 0, body: sel.body }; }
+  else if (!draw && !sel && f && tab === 'edit' && !f.suppressed) {
+    if (f.type === 'push' && f.n && f.faces.length) s = { kind: 'push', p: f.faces[0].p, n: f.n, k: 'distance', body: f.body };
+    if (FINISH.has(f.type) && f.edges.length) { const r = f.edges[0], p = refP(r); let n = r.n; if (!n) { const o = bodyObjs.find(x => x.b.name === f.body); if (o) n = new THREE.Vector3(...p).sub(new THREE.Vector3(...o.b.bb[0]).add(new THREE.Vector3(...o.b.bb[1])).multiplyScalar(0.5)).normalize().toArray(); } if (n) s = { kind: f.type, p, n, k: f.type === 'fillet' ? 'radius' : 'distance', min: 0.1 }; }
+    if (f.type === 'extrude') { const sk = doc.features.find(x => x.id === f.sketch), e = sk && SK.joinLines(solveInfo.get(sk.id)?.ents || []).find(x => !x.open); if (e) { const { pl, off } = planeOf(sk), o = outline(e).slice(1), c = o.reduce((m, q) => [m[0] + q[0] / o.length, m[1] + q[1] / o.length], [0, 0]), sg = f.dir === 'reverse' ? -1 : 1; s = { kind: 'extrude', p: P2W(pl, off, ...c), n: (pl === 'XY' ? [0, 0, 1] : pl === 'XZ' ? [0, -1, 0] : [1, 0, 0]).map(x => x * sg), k: 'distance', half: f.dir === 'symmetric' ? 0.5 : 1 }; } }
+    if (s) { s.v = num(s.k); s.fx = !SK.isNum(f[s.k]); if (s.v == null) s = null; }
+  }
+  HD.s = s; HD.g.visible = !!s; hval.hidden = !s;
+}
+const niceStep = (x) => { const k = Math.pow(10, Math.floor(Math.log10(x))), r = x / k; return k * (r < 1.5 ? 1 : r < 3.5 ? 2 : r < 7.5 ? 5 : 10); };
+window.__hdlTick = () => {
+  const s = HD.s; if (!s) { HD.scr = null; return; }
+  const r = cv.getBoundingClientRect(), N = new THREE.Vector3(...s.n), B = new THREE.Vector3(...s.p).addScaledVector(N, s.v * (s.half || 1));
+  const mp = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * B.clone().sub(camera.position).dot(camera.getWorldDirection(new THREE.Vector3())) / r.height, len = 58 * mp;
+  const px = (q) => { const v = q.clone().project(camera); return [(v.x + 1) / 2 * r.width, (1 - v.y) / 2 * r.height]; };
+  let dir = N, a = px(B), t = px(B.clone().addScaledVector(N, len)), flat = Math.hypot(t[0] - a[0], t[1] - a[1]) < 18;   // looking straight along it: show and drag the arrow vertically on screen
+  if (flat) { dir = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1); t = px(B.clone().addScaledVector(dir, len)); }
+  HD.g.position.copy(B); HD.g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir); HD.g.scale.setScalar(len);
+  const L = Math.hypot(t[0] - a[0], t[1] - a[1]) || 1, u = [(t[0] - a[0]) / L, (t[1] - a[1]) / L], tx = (s.kind === 'fillet' ? 'R ' : '') + +s.v.toFixed(2); if (hval.textContent !== tx) hval.textContent = tx;
+  const lb = [Math.max(28, Math.min(r.width - 28, t[0] + u[0] * 30)), Math.max(16, Math.min(r.height - 16, t[1] + u[1] * 22))]; hval.style.transform = `translate(${lb[0].toFixed(1)}px,${lb[1].toFixed(1)}px) translate(-50%,-50%)`;
+  HD.scr = { a, t, lb, mp, flat, left: r.left, top: r.top };
+};
+const axisT = (e, s) => {   // position along the handle axis under the pointer
+  ray.setFromCamera(ndc(e), camera); const O = ray.ray.origin, D = ray.ray.direction, N = new THREE.Vector3(...s.n), w = new THREE.Vector3(...s.p).sub(O), b = D.dot(N); return (b * D.dot(w) - N.dot(w)) / Math.max(1e-6, 1 - b * b);
+};
+function facePrism(s) {   // light preview of the moved face while dragging; the exact solid is computed on release
+  const P = s.p.map((x, i) => x + s.n[i] * s.v), o = bodyObjs.find(x => x.b.name === s.body), gi = o && elGroupAt(s.body, P, 'face'); if (gi == null) return null;
+  const g = o.b.faceGroups[gi], T = o.b.T, V = o.b.V, key = (i) => [0, 1, 2].map(k => V[i * 3 + k].toFixed(3)).join(), E = new Map(), tri = [];
+  for (let i = g.start; i < g.start + g.count; i += 3) { const t = [T[i], T[i + 1], T[i + 2]]; tri.push(...t); for (let k = 0; k < 3; k++) { const x = t[k], y = t[(k + 1) % 3], kk = [key(x), key(y)].sort().join('|'); E.has(kk) ? E.set(kk, null) : E.set(kk, [x, y]); } }
+  const rim = [...E.values()].filter(Boolean), at = (i, d) => [0, 1, 2].map(k => V[i * 3 + k] + s.n[k] * d), geo = new THREE.BufferGeometry(), m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xf0a030, transparent: true, opacity: 0.42, side: THREE.DoubleSide, depthTest: false })); m.renderOrder = 7; scene.add(m);
+  return { m, set(d) { const q = tri.flatMap(i => at(i, d)); for (const [x, y] of rim) q.push(...at(x, 0), ...at(y, 0), ...at(y, d), ...at(x, 0), ...at(y, d), ...at(x, d)); geo.setAttribute('position', new THREE.Float32BufferAttribute(q, 3)); m.material.color.set(d < 0 ? 0xe5534b : 0xf0a030); }, end() { scene.remove(m); geo.dispose(); m.material.dispose(); } };
+}
+function pushSel(v) { const s = sel; if (!s?.refs || !v) return; addFeature('push', true); const f = editing(); if (!setPushFace(f, s.body, s.refs[0].p)) return; f.distance = v; changed(); renderEdit(); refreshHighlights(); syncCtx(); }
+function handleValue() {
+  const s = HD.s; if (!s) return; const f = editing();
+  if (s.kind === 'new') { openVal('Push/pull', 'mm', 5, v => { if (typeof v !== 'number') { toast('Enter a number first; you can use a parameter once it exists'); return false; } pushSel(v); return true; }, null, true); return; }
+  openVal({ push: 'Push/pull', extrude: 'Distance', fillet: 'Radius', chamfer: 'Distance' }[s.kind], 'mm', f[s.k], v => { snap(); f[s.k] = v; return true; }, null, s.kind === 'push' || s.kind === 'extrude');
+}
+$('#view').addEventListener('pointerdown', e => {   // capture phase: runs before orbiting and picking see the press
+  const s = HD.s, q = HD.scr; if (e.target !== cv || !s || !q || HD.drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  const x = e.clientX - q.left, y = e.clientY - q.top, dx = q.t[0] - q.a[0], dy = q.t[1] - q.a[1], k = Math.max(0.35, Math.min(1.1, ((x - q.a[0]) * dx + (y - q.a[1]) * dy) / (dx * dx + dy * dy || 1)));
+  const onArrow = Math.hypot(x - q.a[0] - k * dx, y - q.a[1] - k * dy) < (e.pointerType === 'mouse' ? 12 : 22), hb = hval.getBoundingClientRect(), onVal = Math.abs(x - q.lb[0]) < hb.width / 2 + 5 && Math.abs(y - q.lb[1]) < hb.height / 2 + 5;
+  if (!onArrow && !onVal) return; e.stopImmediatePropagation(); e.preventDefault(); $('#dimbar').hidden = true;
+  HD.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, v0: s.v, t0: axisT(e, s), flat: q.flat, step: niceStep(q.mp * 5), moved: false, onVal }; cv.setPointerCapture(e.pointerId);
+}, true);
+$('#view').addEventListener('pointermove', e => {
+  const D = HD.drag, s = HD.s; if (!D || e.pointerId !== D.id) return; e.stopImmediatePropagation();
+  if (!D.moved) { if (Math.hypot(e.clientX - D.x, e.clientY - D.y) < 5) return; if (s.fx) { D.moved = 'fx'; toast('This value is an expression. Tap it to change it.'); } else { D.moved = true; if (s.kind !== 'new') snap(); if (s.min) { const f = editing(); HD.watch = { id: f.id, k: s.k, good: statusMap().get(f.id)?.ok ? D.v0 : null }; } if (s.kind === 'new' || s.kind === 'push') HD.prism = facePrism(s); } }
+  if (D.moved === 'fx') return;
+  let v = D.v0 + (D.flat ? (D.y - e.clientY) * HD.scr.mp : axisT(e, s) - D.t0) / (s.half || 1); v = +(Math.round(v / D.step) * D.step).toFixed(4); if (s.min) v = Math.max(s.min, v); if (v === s.v) return;
+  s.v = v; HD.prism?.set(v - D.v0);
+  if (s.kind !== 'new') { editing()[s.k] = v; if (s.kind !== 'push' && lastReq === doneReq) regen(); }
+}, true);
+const hdlEnd = (e) => {
+  const D = HD.drag, s = HD.s; if (!D || e.pointerId !== D.id) return; e.stopImmediatePropagation(); HD.drag = null; HD.prism?.end(); HD.prism = null; const cancel = e.type === 'pointercancel';
+  if (!D.moved) { if (!cancel) D.onVal ? handleValue() : tapModel(e); return; } if (D.moved === 'fx') return;
+  if (cancel) { if (s.kind !== 'new') editing()[s.k] = D.v0; s.v = D.v0; changed(); syncHandle(); return; }
+  if (s.kind === 'new') { if (s.v) pushSel(s.v); else syncHandle(); return; }
+  if (s.kind === 'extrude' && !s.v) editing()[s.k] = D.v0;
+  changed(); renderEdit();
+};
+for (const n of ['pointerup', 'pointercancel']) $('#view').addEventListener(n, hdlEnd, true);
 
 // ============================== plane tiles ==============================
 const planesGroup = new THREE.Group(); planesGroup.visible = false; scene.add(planesGroup); let showPlanes = false, planesKey = 0;
@@ -972,7 +1158,7 @@ function pickPlane(pl) {
   let f = editing(); if (!f || f.type !== 'sketch') { addFeature('sketch'); f = editing(); if (!f) return; }
   snap(); f.plane = pl; f.offset = 0; setTab('edit'); changed(); startDraw(f);
 }
-$('#bPlanes').onclick = (e) => { showPlanes = !showPlanes; e.target.classList.toggle('on', showPlanes); };
+$('#bPlanes').onclick = (e) => { showPlanes = !showPlanes; e.currentTarget.classList.toggle('on', showPlanes); };
 cv.addEventListener('pointerup', e => {
   if (!planesGroup.visible || draw || pick || e.button === 2 || !down1 || Math.hypot(e.clientX - down1.x, e.clientY - down1.y) > 8 || performance.now() - down1.t > 350) { return; }
   ray.setFromCamera(ndc(e), camera);
@@ -1062,4 +1248,4 @@ renderAddbar();
   startKernel();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
-window.sq = { get doc() { return doc; }, set doc(d) { doc = d; }, addFeature, regen, loadDoc, loadExample, get result() { return lastResult; }, setView, controls, extrudeFrom, pickPlane, startDraw, exitDraw, get draw() { return draw; }, exportSTL, scene, camera, elGroupAt, toggleRef, setTab, solveInfo, get sel() { return sel; }, applyCons, setSize, get labels() { return lbls; }, get editId() { return editId; }, set editId(v) { editId = v; } };
+window.sq = { get handle() { return HD.s; }, refP, handleAt: () => HD.scr, get doc() { return doc; }, set doc(d) { doc = d; }, addFeature, regen, loadDoc, loadExample, get result() { return lastResult; }, setView, controls, extrudeFrom, pickPlane, startDraw, exitDraw, get draw() { return draw; }, exportSTL, scene, camera, elGroupAt, toggleRef, setTab, solveInfo, get sel() { return sel; }, applyCons, setSize, get labels() { return lbls; }, get editId() { return editId; }, set editId(v) { editId = v; } };

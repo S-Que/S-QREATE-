@@ -1,4 +1,4 @@
-# S-Qubed CAD — Rev B6
+# S-Qubed CAD — Rev B7
 Offline parametric CAD that runs in the browser (OpenCascade geometry kernel via replicad, three.js viewer). Installable as an app on phone, tablet and desktop.
 
 ## Run it
@@ -10,6 +10,13 @@ First load downloads ~23 MB (the kernel); after that it works with no connection
 ## What it does
 Sketch (rectangle, circle, polygon, slot, polyline; add/cut) → Extrude / Revolve (new, join, cut, intersect) → Mirror, Pattern, Shell → Fillet / Chamfer (pick edges by tapping). Named parameters usable in any number field (e.g. `width/2 + 3`). Timeline with suppress, roll-back, reorder, duplicate, undo/redo. Fillets and chamfers are always kept last: new features are inserted ahead of them. Autosave to the device, .sqcad file save/import, STL and STEP export, volume/mass by material.
 
+## New in Rev B7
+- **Lines stay:** drag for one line, or tap point by point. End on the last point, End line, or Done. Lines that meet end to end become a closed shape; the rest stay as lines.
+- **Revolve around any line:** a single line beside the shape is used as the axis automatically. Change it with Pick line, or select a line in the sketch and choose Revolve around.
+- **Push/pull:** tap a flat face and drag the arrow. Later fillets on that face move with it.
+- **Drag handles** on extrude, push/pull, fillet and chamfer. Tap the number to type.
+- **View menu** and a **searchable Tools grid** (adds construction line, centre rectangle, polygon).
+
 ## New in Rev B6
 - **Adaptive tools:** tap a face, edge or sketch and only the actions that fit appear. "Sketch here" works on flat faces square to X, Y or Z.
 - **Sketch dimensions:** tap a number on the sketch to type a value or a parameter expression. Solid amber = driving, dashed = free.
@@ -20,6 +27,7 @@ Sketch (rectangle, circle, polygon, slot, polyline; add/cut) → Extrude / Revol
 
 ## Known limits
 - Edge/face picks are stored by position (tolerance 4 mm); if a change moves the geometry far, re-pick.
-- No sketching on angled or curved faces, no arcs or trim, no push/pull yet.
+- No sketching on angled or curved faces, no arcs or trim yet.
+- Push/pull works on flat faces and moves straight out; it does not follow tapered sides.
 - No assemblies/mates, no assistant, no textures yet.
 - Third-party code keeps its own licences (LICENSE-*.txt).
