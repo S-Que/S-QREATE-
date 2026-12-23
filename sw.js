@@ -1,6 +1,6 @@
 // S-Qubed CAD service worker: precache the app + kernel so it works fully offline.
-const V = 'sqcad-v6';
-const ASSETS = ['./', 'index.html', 'style.css', 'main.js', 'kernel-worker.js', 'manifest.webmanifest',
+const V = 'sqcad-v7-b6';
+const ASSETS = ['./', 'index.html', 'style.css', 'main.js', 'sketch-solver.js', 'kernel-worker.js', 'manifest.webmanifest',
   'three.module.min.js', 'OrbitControls.js', 'replicad.js', 'casting-vXEZqO1R.js', 'replicad_single.js', 'replicad_single.wasm',
   'icon-192.png', 'icon-512.png', 'maskable-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting())); });
