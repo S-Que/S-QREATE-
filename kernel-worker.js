@@ -11,7 +11,7 @@ let cache = [];            // prefix cache: [{key, bodies: Map, sketches: Map, o
 
 function errText(e, f) {
   if (e && e.message && !/WebAssembly/.test(String(e))) return e.message;
-  const what = { fillet: 'Fillet', chamfer: 'Chamfer', shell: 'Shell', extrude: 'Extrude', revolve: 'Revolve', pattern: 'Pattern', mirror: 'Mirror', push: 'Push/pull' }[f.type] || 'Feature';
+  const what = { fillet: 'Fillet', chamfer: 'Chamfer', shell: 'Shell', extrude: 'Extrude', revolve: 'Revolve', pattern: 'Pattern', mirror: 'Mirror', push: 'Push/pull', import: 'Import' }[f.type] || 'Feature';
   const tip = { fillet: 'the radius may be too large for the neighbouring faces, or the edges conflict', chamfer: 'the distance may be too large for the neighbouring faces', shell: 'the thickness may be too large or the faces cannot be opened' }[f.type] || 'check the inputs';
   return `${what} failed - ${tip}. Try a smaller value or different edges.`;
 }
@@ -39,6 +39,11 @@ function entityDrawing(e) {
       if (L < 1e-6) return R.drawCircle(e.w / 2).translate(e.x1, e.y1);
       const ang = Math.atan2(dy, dx) * 180 / Math.PI;
       return R.drawRoundedRectangle(L + e.w, e.w, e.w / 2 - 1e-3).rotate(ang).translate((e.x1 + e.x2) / 2, (e.y1 + e.y2) / 2);
+    }
+    case 'path': {   // lines and arcs; bl[i] = bulge of the piece from pts[i] to the next point
+      const P = e.pts, n = P.length; let d = R.draw(P[0]);
+      for (let i = 0; i < n; i++) { const a = P[i], b = P[(i + 1) % n], bl = e.bl[i]; if (!bl) { if (i < n - 1) d = d.lineTo(b); continue; } d = d.threePointsArcTo(b, [(a[0] + b[0]) / 2 + (b[1] - a[1]) * bl / 2, (a[1] + b[1]) / 2 - (b[0] - a[0]) * bl / 2]); }
+      return d.close();
     }
     case 'poly': {
       if (!e.pts || e.pts.length < 3) throw new Error('Polyline needs 3+ points');
@@ -79,6 +84,17 @@ function resolve(list, refs, what) {
   return out;
 }
 
+// ---------- imported STEP files ----------
+const files = new Map();   // file id -> [solid]
+async function readStep(id, text) {
+  const b = new Uint8Array(text.length); for (let i = 0; i < b.length; i++) b[i] = text.charCodeAt(i) & 255;
+  let s; try { s = await R.importSTEP(new Blob([b])); } catch (e) { throw new Error('This file could not be read as STEP'); }
+  let solids = [...R.iterTopo(s.wrapped, 'solid')].map(x => R.cast(x)); const n = solids.length;
+  if (!n) { const sh = [...R.iterTopo(s.wrapped, 'shell')].map(x => R.cast(x)); for (const x of sh) { try { solids.push(R.makeSolid([x])); } catch (e) { } } }
+  if (!solids.length) throw new Error('No solid bodies in this file (it may hold only surfaces or drawings)');
+  files.set(id, solids); cache = []; return solids.length;
+}
+
 // ---------- features ----------
 function getBody(st, name) {
   const n = name || st.order[st.order.length - 1];
@@ -105,6 +121,14 @@ const add = (a, b) => a.map((x, i) => x + b[i]);
 
 function runFeature(st, f) {
   switch (f.type) {
+    case 'import': {
+      const S = files.get(f.file); if (!S) throw new Error('The imported file is not on this device - import it again');
+      S.forEach((x, i) => {
+        let c = x.clone(); for (const [k, a] of [['rx', 'X'], ['ry', 'Y'], ['rz', 'Z']]) if (f[k]) c = c.rotate(f[k], [0, 0, 0], AX[a]);
+        if (f.x || f.y || f.z) c = c.translate([f.x || 0, f.y || 0, f.z || 0]);
+        applyOp(st, { op: 'new', bodyName: (f.fname || 'Import') + (S.length > 1 ? ' ' + (i + 1) : '') }, c);
+      }); return;
+    }
     case 'sketch': {
       if (!(f.entities || []).length || f.entities.some(e => !e.open)) buildDrawing(f);   // validate now so errors show on this feature; rebuilt fresh on use
       st.sketches.set(f.id, { feat: f, plane: f.plane, offset: f.offset || 0 });
@@ -200,19 +224,20 @@ function compute(doc) {
   return { st, status };
 }
 
+const meshes = new WeakMap();   // unchanged bodies are not meshed again
 function regen(doc, opts) {
   const { st, status } = compute(doc);
   const out = [], tr = [];
   for (const name of st.order) {
     const b = st.bodies.get(name);
     try {
-      const m = b.mesh({ tolerance: opts.tol || 0.05, angularTolerance: 0.25 });
-      const e = b.meshEdges({ tolerance: opts.tol || 0.05, angularTolerance: 0.25 });
-      const V = new Float32Array(m.vertices), N = new Float32Array(m.normals), T = new Uint32Array(m.triangles), L = new Float32Array(e.lines);
-      let vol = 0, area = 0; try { vol = R.measureVolume(b); area = R.measureArea(b); } catch (_) {}
-      const bb = b.boundingBox.bounds;
-      out.push({ name, V, N, T, L, faceGroups: m.faceGroups, edgeGroups: e.edgeGroups, vol, area, bb });
-      tr.push(V.buffer, N.buffer, T.buffer, L.buffer);
+      let M = meshes.get(b);
+      if (!M) {
+        const m = b.mesh({ tolerance: opts.tol || 0.05, angularTolerance: 0.25 }), e = b.meshEdges({ tolerance: opts.tol || 0.05, angularTolerance: 0.25 });
+        let vol = 0, area = 0; try { vol = R.measureVolume(b); area = R.measureArea(b); } catch (_) {}
+        M = { V: new Float32Array(m.vertices), N: new Float32Array(m.normals), T: new Uint32Array(m.triangles), L: new Float32Array(e.lines), faceGroups: m.faceGroups, edgeGroups: e.edgeGroups, vol, area, bb: b.boundingBox.bounds }; meshes.set(b, M);
+      }
+      out.push({ name, ...M });   // copied, not transferred: the cached arrays stay here
     } catch (e) { out.push({ name, error: 'Mesh failed: ' + e.message }); }
   }
   const sk = [];
@@ -230,6 +255,26 @@ function regen(doc, opts) {
   return { msg: { type: 'regen', req: opts.req, status, bodies: out, sketches: sk }, tr };
 }
 
+// ---------- interference at a pose ----------
+function clash(m) {
+  const { st } = compute(m.doc), posed = new Map(), out = [];
+  const get = (n) => {
+    if (!posed.has(n)) { let s = st.bodies.get(n)?.clone(); if (!s) return null; for (const q of m.moves[n] || []) s = q.t === 'turn' ? s.rotate(q.v, q.p, q.n) : s.translate(q.d); posed.set(n, { s, bb: s.boundingBox.bounds }); }
+    return posed.get(n);
+  };
+  for (const [a, b] of m.pairs) {
+    const A = get(a), B = get(b); if (!A || !B) continue;
+    if ([0, 1, 2].some(i => A.bb[1][i] < B.bb[0][i] || B.bb[1][i] < A.bb[0][i])) { out.push({ a, b, vol: 0 }); continue; }
+    try {
+      const x = A.s.intersect(B.s), vol = Math.abs(R.measureVolume(x)), r = { a, b, vol };
+      if (m.mesh && vol > 0.05) { const q = x.mesh({ tolerance: 0.1, angularTolerance: 0.3 }); r.V = new Float32Array(q.vertices); r.T = new Uint32Array(q.triangles); }
+      out.push(r); x.delete?.();
+    } catch (e) { out.push({ a, b, vol: 0, err: e.message || String(e) }); }
+  }
+  for (const x of posed.values()) x.s.delete?.();
+  return { type: 'clash', req: m.req, out };
+}
+
 async function exportStep(doc, names) {
   const { st } = compute(doc);
   if (!st.order.length) throw new Error('Nothing to export');
@@ -238,13 +283,16 @@ async function exportStep(doc, names) {
   return await c.blobSTEP().arrayBuffer();
 }
 
-self.onmessage = async (ev) => {
-  const m = ev.data;
+let queue = Promise.resolve();
+self.onmessage = (ev) => { queue = queue.then(() => handle(ev.data)); };   // one at a time: reading a STEP file is asynchronous
+async function handle(m) {
   try {
     if (m.type === 'init') return await init(m.wasmBinary);
     if (!ready) return post({ type: 'error', req: m.req, error: 'Kernel not ready' });
     if (m.type === 'regen') { const { msg, tr } = regen(m.doc, m); return post(msg, tr); }
+    if (m.type === 'file') { try { return post({ type: 'file', id: m.id, n: files.has(m.id) ? files.get(m.id).length : await readStep(m.id, m.text) }); } catch (e) { return post({ type: 'file', id: m.id, error: e.message || 'This file could not be read' }); } }
+    if (m.type === 'clash') { try { return post(clash(m)); } catch (e) { return post({ type: 'clash', req: m.req, error: e.message || String(e) }); } }
     if (m.type === 'reset') { cache = []; return post({ type: 'reset', req: m.req }); }
     if (m.type === 'step') { const buf = await exportStep(m.doc, m.names); return post({ type: 'step', req: m.req, buf }, [buf]); }
   } catch (e) { post({ type: 'error', req: m.req, error: (e && e.message) || String(e) }); }
-};
+}

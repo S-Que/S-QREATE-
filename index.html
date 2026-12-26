@@ -27,6 +27,9 @@
 <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="1.6" fill="#4a8fe0"/></symbol>
 <symbol id="i-slot" viewBox="0 0 24 24"><rect x="2.5" y="8" width="19" height="8" rx="4" fill="none" stroke="currentColor" stroke-width="1.7"/><g fill="#4a8fe0"><circle cx="6.5" cy="12" r="1.5"/><circle cx="17.5" cy="12" r="1.5"/></g></symbol>
 <symbol id="i-poly" viewBox="0 0 24 24"><path d="M5 18L19 6" stroke="currentColor" stroke-width="1.7"/><g fill="#4a8fe0"><circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/></g></symbol>
+<symbol id="i-arc" viewBox="0 0 24 24"><path d="M4 18A9.5 9.5 0 0 1 20 18" fill="none" stroke="currentColor" stroke-width="1.7"/><g fill="#4a8fe0"><circle cx="4" cy="18" r="2"/><circle cx="20" cy="18" r="2"/></g><circle cx="12" cy="13.4" r="1.7" fill="#f0a030"/></symbol>
+<symbol id="i-trim" viewBox="0 0 24 24"><path d="M12 3v18M3 12h6" stroke="currentColor" stroke-width="1.7"/><path d="M15 12h6" stroke="#e5534b" stroke-width="1.9" stroke-dasharray="2.4 1.9"/><circle cx="12" cy="12" r="1.8" fill="#4a8fe0"/></symbol>
+<symbol id="i-import" viewBox="0 0 24 24"><path d="M12 11l7 3.6-7 3.6-7-3.6z" fill="#8fc0f0"/><path d="M5 14.6l7 3.6V22l-7-3.6z" fill="#4a8fe0"/><path d="M19 14.6l-7 3.6V22l7-3.6z" fill="#2d5f9e"/><path d="M12 2v7" stroke="#f0a030" stroke-width="1.9"/><path d="M8.6 7.4L12 11.4l3.4-4z" fill="#f0a030"/></symbol>
 <symbol id="i-cline" viewBox="0 0 24 24"><path d="M5 18L19 6" stroke="#b9a7e0" stroke-width="1.8" stroke-dasharray="3.5 2.6"/><g fill="#4a8fe0"><circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/></g></symbol>
 <symbol id="i-crect" viewBox="0 0 24 24"><rect x="3.5" y="6" width="17" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.7"/><g fill="#4a8fe0"><circle cx="12" cy="12" r="1.8"/><circle cx="20.5" cy="18" r="1.6"/></g></symbol>
 <symbol id="i-polygon" viewBox="0 0 24 24"><path d="M12 3.5l7.4 4.3v8.4L12 20.5l-7.4-4.3V7.8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.6" fill="#4a8fe0"/></symbol>
@@ -50,13 +53,13 @@
   </section>
   <aside id="panel">
     <div id="grab" role="button" tabindex="0" aria-label="Open or close the panel" aria-expanded="true"></div>
-    <nav id="tabs"><button data-t="feat" class="on">Features</button><button data-t="edit">Edit</button><button data-t="par">Parameters</button><button data-t="bod">Bodies</button></nav>
+    <nav id="tabs"><button data-t="feat" class="on">Features</button><button data-t="edit">Edit</button><button data-t="par">Parameters</button><button data-t="bod">Bodies</button><button data-t="mot">Motion</button></nav>
     <div id="addbar"></div>
-    <div id="tab-feat" class="tab"></div><div id="tab-edit" class="tab" hidden></div><div id="tab-par" class="tab" hidden></div><div id="tab-bod" class="tab" hidden></div>
+    <div id="tab-feat" class="tab"></div><div id="tab-edit" class="tab" hidden></div><div id="tab-par" class="tab" hidden></div><div id="tab-bod" class="tab" hidden></div><div id="tab-mot" class="tab" hidden></div>
   </aside>
 </main>
 <footer id="stat"></footer>
 <div id="menu" hidden></div><div id="modal" hidden></div>
-<input type="file" id="fileIn" accept=".sqcad,.json" hidden>
+<input type="file" id="fileIn" accept=".sqcad,.json" hidden><input type="file" id="stepIn" hidden>
 <script type="module" src="main.js"></script>
 </body></html>

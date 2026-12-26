@@ -94,3 +94,13 @@ body.drawing #tabs button:disabled,body.drawing #addbar button:disabled{opacity:
 #ctx:has(+#tgrid:not([hidden])){display:none}
 #hval{position:absolute;left:0;top:0;pointer-events:none;z-index:2;padding:6px 9px;border-radius:7px;background:var(--ac);color:#15181d;font:700 13px/1.1 ui-monospace,monospace;white-space:nowrap}
 .two{display:grid;grid-template-columns:1fr auto;gap:6px;min-width:0}.two button{white-space:nowrap}
+
+/* Rev B8.01: motion */
+#tabs button{min-width:0;font-size:13.5px;white-space:nowrap}
+.jt{border:1px solid var(--ln);border-radius:var(--r);padding:8px;margin:8px 0;background:#171b21}.jt.on{border-color:var(--ac)}
+.jt .jh{display:flex;gap:6px;align-items:center}.jt .jh b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;padding:8px 2px}.jt .jh button{min-width:42px;padding:6px 8px}
+.jt .js{display:grid;grid-template-columns:auto 1fr auto 86px;gap:8px;align-items:center;margin-top:4px}.jt .js .muted{min-width:28px;text-align:center}
+.jt input[type=range]{padding:0;border:0;background:none;accent-color:var(--ac);min-height:40px;margin:0}
+.cl{display:flex;gap:6px;align-items:center;padding:6px 8px;border-left:3px solid var(--bd);background:#241b1e;border-radius:4px;margin:6px 0;font-size:13px}.cl.ok{border-color:var(--ok);background:#18231e}.cl.un{border-color:var(--ac);background:#262218}.cl span{flex:1}.cl button{min-height:36px;padding:4px 10px;font-size:12.5px}
+#toast{top:56px;z-index:6}@media(max-width:820px){#toast{left:8px;right:96px;transform:none;max-width:none;width:fit-content}}
+#tab-mot>.acts{margin:4px 0 8px}#tab-mot>.acts button{padding:8px 6px}
